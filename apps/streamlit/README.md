@@ -57,7 +57,8 @@ Set `SLMCP_THEME_DIR` to a folder with `theme.json` (texts: page title, title, a
 greeting, intro, logo file, sidebar state), `style.css` and the logo. Without it the page uses neutral
 defaults. Keep brand assets in that folder, outside this repository. Colours that Streamlit draws itself
 (toggles, focus rings) come from Streamlit's own theme flags, for example
-`--theme.base light --theme.primaryColor '#336699'`. See `theme.py` for the keys.
+`--theme.base light --theme.primaryColor '#336699'`. See `theme.py` for the keys. Do not hide
+Streamlit's header toolbar in `style.css`: it holds the button that opens the sidebar (model menu).
 
 ## Example questions
 
