@@ -187,7 +187,7 @@ def ask(question):
 
 
 st.markdown(header_html(THEME), unsafe_allow_html=True)
-bar = st.columns([1.1, 1, 1, 1.3, 2.6])
+bar = st.columns(4, vertical_alignment="center")
 with bar[0].popover("➕ Tools", use_container_width=True):
     st.caption("Nyalakan tool untuk chat ini")
     for label, (_, names) in TOOL_GROUPS.items():
@@ -205,7 +205,7 @@ for column, label in zip(bar[1:4], SHORTCUTS, strict=False):
     column.button(label, use_container_width=True, on_click=shortcut, args=(label,))
 pending = st.session_state.pop("pending", None)
 on = active_groups()
-bar[4].caption("Tools aktif: " + (", ".join(on) if on else "tidak ada (chatbot biasa)"))
+st.caption("Tools aktif: " + (", ".join(on) if on else "tidak ada (chatbot biasa)"))
 
 if not chat_state["turns"] and not pending:
     st.markdown(welcome_html(THEME), unsafe_allow_html=True)

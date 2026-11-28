@@ -61,3 +61,13 @@ def test_missing_folder_and_bad_json_are_refused(tmp_path):
     (tmp_path / "theme.json").write_text("{bad")
     with pytest.raises(theme.ThemeError, match="not valid JSON"):
         theme.load_theme(str(tmp_path))
+
+
+def test_header_logo_is_shown_above_the_title(tmp_path):
+    folder = make(tmp_path, {"title": "Demo", "header_logo": "brand.png"}, logo="brand.png")
+    loaded = theme.load_theme(str(folder))
+    header = theme.header_html(loaded)
+    assert header.index('<img class="app-brand"') < header.index('<h1 class="app-title">')
+    assert loaded["header_logo_uri"].startswith("data:image/png;base64,")
+    with pytest.raises(theme.ThemeError, match="header_logo must be"):
+        theme.load_theme(str(make(tmp_path, {"header_logo": "missing.png"})))

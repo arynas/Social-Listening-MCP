@@ -227,7 +227,7 @@ def warnings(posts, start, end, today, coverage, sentiment_labels, kind):
         out.append(f"the range ends after today ({today}); there is no data for future dates")
     labelled = [p for p in posts if p.sentiment]
     if labelled and sentiment_labels == "model":
-        out.append("sentiment labels are rough model output, not checked by a person; "
+        out.append("sentiment labels are rough model output (63% agreement with a person, kappa 0.44); "
                    "treat the percentages as an estimate")
     unlabelled = len(posts) - len(labelled)
     if unlabelled:

@@ -3,9 +3,11 @@
 The folder may hold:
   theme.json  texts and options (all optional):
               {"page_title", "title", "title_accent", "subtitle", "greeting", "intro",
-               "logo": "logo.png", "sidebar": "auto" | "expanded" | "collapsed"}
+               "logo": "logo.png", "header_logo": "wordmark.png",
+               "sidebar": "auto" | "expanded" | "collapsed"}
   style.css   extra CSS for the page
-  the logo file named in theme.json (PNG, SVG or JPEG)
+  the image files named in theme.json (PNG, SVG or JPEG): "logo" for the empty-chat greeting and the
+  browser tab, "header_logo" shown above the title
 
 Without a folder the page uses the neutral defaults below. Brand assets stay outside the repository.
 """
@@ -23,6 +25,7 @@ DEFAULTS = {
     "greeting": "",
     "intro": "",
     "logo": "",
+    "header_logo": "",
     "sidebar": "auto",
 }
 LOGO_TYPES = {".png": "image/png", ".svg": "image/svg+xml", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
@@ -34,7 +37,7 @@ class ThemeError(ValueError):
 
 def load_theme(folder):
     """Theme settings, CSS text and logo data URI. folder may be None or empty for the defaults."""
-    theme = dict(DEFAULTS, css="", logo_uri="")
+    theme = dict(DEFAULTS, css="", logo_uri="", header_logo_uri="")
     if not folder:
         return theme
     root = Path(folder).expanduser()
@@ -55,13 +58,19 @@ def load_theme(folder):
     css = root / "style.css"
     if css.is_file():
         theme["css"] = css.read_text(encoding="utf-8")
-    if theme["logo"]:
-        logo = (root / theme["logo"]).resolve()
-        if root.resolve() not in logo.parents or logo.suffix.lower() not in LOGO_TYPES or not logo.is_file():
-            raise ThemeError("logo must be a PNG, SVG or JPEG file inside the theme folder")
-        data = base64.b64encode(logo.read_bytes()).decode()
-        theme["logo_uri"] = f"data:{LOGO_TYPES[logo.suffix.lower()]};base64,{data}"
+    for key in ("logo", "header_logo"):
+        if theme[key]:
+            theme[f"{key}_uri"] = image_uri(root, theme[key], key)
     return theme
+
+
+def image_uri(root, name, key):
+    """A data URI for an image file inside the theme folder."""
+    image = (root / name).resolve()
+    if root.resolve() not in image.parents or image.suffix.lower() not in LOGO_TYPES or not image.is_file():
+        raise ThemeError(f"{key} must be a PNG, SVG or JPEG file inside the theme folder")
+    data = base64.b64encode(image.read_bytes()).decode()
+    return f"data:{LOGO_TYPES[image.suffix.lower()]};base64,{data}"
 
 
 def header_html(theme):
@@ -70,7 +79,9 @@ def header_html(theme):
     if accent and accent in title:
         title = title.replace(accent, f'<span class="app-accent">{accent}</span>', 1)
     subtitle = f'<p class="app-subtitle">{escape(theme["subtitle"])}</p>' if theme["subtitle"] else ""
-    return f'<div class="app-header"><h1 class="app-title">{title}</h1>{subtitle}</div>'
+    brand = (f'<img class="app-brand" src="{theme["header_logo_uri"]}" alt="">'
+             if theme["header_logo_uri"] else "")
+    return f'<div class="app-header">{brand}<h1 class="app-title">{title}</h1>{subtitle}</div>'
 
 
 def welcome_html(theme):
