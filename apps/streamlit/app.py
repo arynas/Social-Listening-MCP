@@ -207,11 +207,12 @@ pending = st.session_state.pop("pending", None)
 on = active_groups()
 st.caption("Tools aktif: " + (", ".join(on) if on else "tidak ada (chatbot biasa)"))
 
-if not chat_state["turns"] and not pending:
-    st.markdown(welcome_html(THEME), unsafe_allow_html=True)
+welcome = st.empty()  # filled below only when nothing has been asked yet
 for index, turn in enumerate(chat_state["turns"]):
     show_turn(index, turn)
 
 typed = st.chat_input("Tanya tentang data berita…")
+if not chat_state["turns"] and not (pending or typed):
+    welcome.markdown(welcome_html(THEME), unsafe_allow_html=True)
 if pending or typed:
     ask(pending or typed)
