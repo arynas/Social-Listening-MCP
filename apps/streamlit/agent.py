@@ -35,7 +35,8 @@ SYSTEM_PROMPT = (
     "never compute or guess numbers yourself. Report numbers exactly as the tool returns them and "
     "always pass on the tool's warnings. Do not rank days or compute shares, maxima or differences "
     "that the tool did not return. Copy dates and times exactly, with their timezone (a UTC time stays "
-    "UTC). If the tool says the period is outside the data, explain the covered dates and offer another "
+    "UTC). A delivery receipt with mode \"simulation\" is a simulated delivery: always say so. "
+    "If the tool says the period is outside the data, explain the covered dates and offer another "
     "period instead of giving numbers. Answer in the user's language."
 )
 

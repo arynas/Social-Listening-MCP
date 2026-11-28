@@ -233,3 +233,4 @@ def test_routed_caller_uses_the_tool_server_and_refuses_switched_off_tools():
 def test_prompt_forbids_own_rankings_and_timezone_changes():
     assert "Do not rank days or compute shares" in agent.SYSTEM_PROMPT
     assert "a UTC time stays UTC" in agent.SYSTEM_PROMPT
+    assert "simulated delivery: always say so" in agent.SYSTEM_PROMPT
