@@ -66,6 +66,7 @@ def test_news_recap_matches_hand_counts():
     assert "top_posts" not in r
     warnings = " | ".join(r["data_warnings"])
     assert "rough model output" in warnings and "1 posts have no sentiment label" in warnings
+    assert "63% agreement with a person, kappa 0.44" in warnings and "not checked" not in warnings
     assert "news headlines only" in warnings
     assert r["today"] == "2026-10-15" and r["today_weekday"] == "Kamis"
 
