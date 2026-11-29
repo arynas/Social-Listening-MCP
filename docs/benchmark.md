@@ -115,7 +115,7 @@ Read every failed item and every item with "numbers not in tool", with these rul
 - **Automatic scoring is a filter, not a judge**: regex checks for "no data" and warnings can miss or over-count; failed items need the manual reading above.
 - The hand check covered 30 of 226 items, by one person.
 
-## Benchmark v2 (S1-5 part 1: questions, gold and scoring; no model runs yet)
+## Benchmark v2 (S1-5: questions, gold and scoring)
 `benchmark/questions-v2.jsonl`: **350 items = 175 pairs (Indonesian + English)**. The v1.1 file is not changed (a test checks its sha256). v2 needs the release **`data-2026-10-v2`** (1 Sep – 14 Oct 2026, 144,722 headlines); `benchmark/questions-v2.meta.json` records the sha256 of both data files, and the builder stops if the local files differ:
 - `posts-2026-09.labelled.jsonl`: `aa901105550abadbd99668d521f5782a7739a56b45bdadabdd33156f9b00735f`
 - `posts-2026-10.labelled.jsonl`: `eded825aad992856e2c734169b11db9aeb72342eb21d2901704287e2e6b09624` (the same file as in v1)
@@ -150,6 +150,44 @@ python -m slmcp.bench.run --config config.snapshot-s1.example.yaml --questions b
     --tools all --out runs/qwen-v2-all-run1.jsonl
 python -m slmcp.bench.score --questions benchmark/questions-v2.jsonl --run runs/qwen-v2-all-run1.jsonl
 ```
+
+## Benchmark v2 results: Qwen3.6-27B (S1-5, 24 Nov 2026)
+Qwen3.6-27B (open weights, Q4 GGUF on llama.cpp), temperature 0, thinking off, no system prompt, all 350 v2 items, data `data-2026-10-v2`. Two tool sets: **2 tools** (`news_recap`, `social_recap`, as in v1.1) and **5 tools** (+ `detect_spikes`, `compare_keywords`, `entity_trend`). Two versions of the tool descriptions: **old** = commit `0407108` (PR #20) and **new** = commit `679f550` (PR #21: `detect_spikes` is for unusual jumps, not the busiest day; `entity_trend` is for the peak, rise/fall and top stories; keywords without words like *naik*). Everything was scored with the scorer from PR #21. One run per condition. Earlier Qwen runs gave three identical runs at temperature 0.
+
+**Passes out of 350**
+
+| Descriptions | 2 tools | 5 tools | 5 tools, v1.1 items (226) | 5 tools, new items (124) |
+|---|---|---|---|---|
+| old | 317 (90.6%) | 329 (94.0%) | 218 | 111 |
+| new | 318 (90.9%) | **342 (97.7%)** | **222** | **120** |
+
+**Effect of the new descriptions** (McNemar's exact test on items where the runs disagree, bootstrap 95% interval for the difference)
+
+| Tool set | Old → new | Lost / gained | p | Difference (points) |
+|---|---|---|---|---|
+| 5 tools | 329 → 342 | 0 / 13 | 0.0002 | +2.0 to +5.7 |
+| 2 tools | 317 → 318 | 1 / 2 | 1 | −0.6 to +1.1 |
+
+**2 tools vs 5 tools**
+
+| Descriptions | All items | v1.1 items | New items |
+|---|---|---|---|
+| old | 317 → 329 (p 0.04) | 222 → 218 (p 0.13) | 95 → 111 |
+| new | 318 → 342 (p < 0.001) | **222 → 222** | 96 → 120 |
+
+**By main tool** (5 tools; pass / right tool, out of 36 items each)
+
+| Tool | Old descriptions | New descriptions |
+|---|---|---|
+| `detect_spikes` | 36 / 36 | 36 / 36 |
+| `compare_keywords` | 36 / 36 | 36 / 36 |
+| `entity_trend` | 27 / 25 | **34 / 34** |
+
+With 5 tools and the new descriptions, Qwen picked the right tool on 311 items, an acceptable alternative on 36 and the wrong tool on 3 (old descriptions: 32 wrong). All 76 abstain items passed in both versions, traps went from 12 to 14 of 16, and Indonesian / English went from 162 / 167 to 171 / 171 of 175.
+
+**What this shows:** with the old descriptions, adding three tools helped the new questions but cost 4 of the earlier v1.1 items. The losses were mainly peak questions sent to `detect_spikes` instead of `entity_trend`. With the new descriptions, the larger tool set keeps every earlier pass (222 = 222) and answers 24 more new items.
+
+**Limits:** one model, one run per condition, one 44-day headline snapshot, template questions. The sentiment labels are rough model output (see Limits above). Raw run files are kept privately. The numbers above come from `slmcp.bench.score` and `slmcp.bench.compare` (see How to run).
 
 ## Versions
 - **v1.1** (12 Nov 2026, after the hand check): same 226 questions and ids; only gold and scoring changed.

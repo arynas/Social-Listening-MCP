@@ -28,6 +28,7 @@ Foundation for data-agnostic social-listening tools (F0–F5).
 - Benchmark scorer: more "no spike" wordings count as correct (e.g. "no statistical spikes detected", "tidak terdeteksi adanya lonjakan").
 - The raw GDELT snapshot builder retries timed-out downloads up to twice. Sentiment labelling reads the resume checkpoint once per run.
 - Prepare local news report facts and an outline from the configured adapter with `python -m slmcp.report` (S2-1).
+- `docs/benchmark.md`: benchmark v2 results for Qwen3.6-27B (S1-5, 350 items; 2 vs 5 tools, old vs new tool descriptions).
 - Optional HTTP report tools preview an outline, queue a checked render after browser approval, and return PowerPoint and PDF download links (S2-2).
 - Local Analyst Agent pilot connects the two MCP news tools with evidence-linked analysis, outline approval, S2 report verification, and per-run trace files (S3-1).
 - The draft reviewer reruns report checks, evaluates whether conclusions follow from their evidence, and routes a bounded revision loop (S3-2).
