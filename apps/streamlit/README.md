@@ -1,8 +1,8 @@
 # Streamlit demo
 
 A small web page for the same tools that Open WebUI uses. It talks to the running MCP server and to an
-OpenAI-compatible model. It adds no data logic: every number comes from the MCP tools, and each tool call is
-shown with the model's arguments and the raw result.
+OpenAI-compatible model. For Social Listening, the model selects the tools and arguments, and Streamlit
+formats the factual answer from their results. Each tool call shows its arguments and raw result.
 
 One chat, like Open WebUI. Tools are off by default, so the model first answers as a plain chatbot.
 Switch tools on inside the chat with **➕ Tools**:
