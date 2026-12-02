@@ -76,6 +76,30 @@ chat or tab requires the code again. Switching sources clears the conversation a
 buttons. The app sends tool results to the selected model, so configure model endpoints approved for
 all data sources enabled in that deployment. Keep the app and MCP services on loopback.
 
+### Protected reports
+
+Set `report_access_env` for an additional source to the name of a separate server-side key. Run its
+MCP service with `--report-access-env` set to the same name and a report directory dedicated to that
+source. Use a randomly generated URL-safe key of at least 32 characters. Keep both services on loopback.
+
+```yaml
+example_live:
+  label: Example live
+  mcp_url: http://127.0.0.1:8779/mcp
+  access_code_env: EXAMPLE_SOURCE_ACCESS_CODE
+  report_access_env: EXAMPLE_REPORT_SERVICE_KEY
+```
+
+Create a report in the unlocked chat and use **Buka halaman persetujuan** in its tool panel. The approval
+page stays in the same chat session. Both exports become available after the checker passes. Keep that
+chat open until the two files are saved. Starting a new chat or switching sources ends access to its
+report page and exports. Report controls on the default source keep their existing URLs.
+
+Use `scripts/render_frozen_report.py` as `--report-renderer` with the checked `llm-report-kit` installed
+in `--report-python`. The private job freezes the selected news rows, comparison, coverage and source
+credit before approval. The renderer works from those saved inputs. Give the service a private report
+directory and protect it with the account's filesystem permissions.
+
 ## Theme (optional)
 
 Set `SLMCP_THEME_DIR` to a folder with `theme.json` (texts: page title, title, accent word, subtitle,

@@ -1,13 +1,45 @@
 """Prepare verifiable inputs and a proposed outline for a one-topic news report."""
 import argparse
 import json
+from dataclasses import replace
+from datetime import datetime, timedelta
 
-from slmcp.adapters.base import QueryError
+from slmcp.adapters.base import Adapter, QueryError, check_query, filter_posts, parse_day
 from slmcp.config import ConfigError, build_adapter, load_config
 from slmcp.recap import from_config as recap_config
 from slmcp.recap import news_recap
+from slmcp.schema import WIB
 from slmcp.trend import entity_trend
 from slmcp.trend import from_config as trend_config
+
+
+class FrozenNews(Adapter):
+    def __init__(self, rows, recorded):
+        self.rows = rows
+        self.recorded = recorded
+
+    def _search(self, keyword, start, end):
+        return filter_posts(self.rows, keyword, start, end)
+
+    def days_with_posts(self, start, end, source):
+        return self.recorded
+
+
+def freeze_report_inputs(adapter, config, keyword, start_date, end_date, *, snapshot):
+    """Read the selected period and comparison once per job before exposing an outline."""
+    today = parse_day(config.today, "today") if config.today else datetime.now(WIB).date()
+    limit = config.max_analysis_days or 31
+    keyword, start, end = check_query(keyword, start_date, end_date, today, limit)
+    days = (end - start).days + 1
+    if start.toordinal() <= days:
+        raise QueryError("Report dates must leave room for the previous period.")
+    previous = start - timedelta(days=days)
+    rows = [post for post in adapter.search(keyword, previous, end, today=today) if post.platform == "news"]
+    recorded = adapter.days_with_posts(previous, end, "news")
+    if recorded is not None and any(start + timedelta(days=i) not in recorded for i in range(days)):
+        raise QueryError("Some report dates have no stored news. Choose a complete range for the deck.")
+    return build_report_inputs(FrozenNews(rows, recorded), replace(config, today=today.isoformat()),
+                               keyword, start, end, snapshot=snapshot)
 
 
 def build_report_inputs(adapter, config, keyword, start_date, end_date, *, snapshot):
@@ -45,6 +77,8 @@ def build_report_inputs(adapter, config, keyword, start_date, end_date, *, snaps
 
     series = trend["trend"]
     daily = [{"date": day, "count": n} for day, n in zip(series["labels"], series["total"], strict=True)]
+    if any(point["count"] is None for point in daily):
+        raise QueryError("Some report dates have no stored news. Choose a complete range for the deck.")
     if sum(point["count"] for point in daily) != recap["total"]:
         raise QueryError("daily headline counts do not add up to the headline total")
 

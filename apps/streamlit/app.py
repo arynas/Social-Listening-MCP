@@ -7,6 +7,7 @@ OpenAI-compatible model endpoint. See apps/streamlit/README.md.
 
 import json
 import os
+import secrets
 import time
 
 import streamlit as st
@@ -16,12 +17,15 @@ from agent import (
     download,
     group_tools,
     load_settings,
+    mcp_caller,
     openai_chat,
     routed_caller,
     run_turn,
 )
 from answers import data_answer
+from protected_reports import ACCESS_ERRORS, attachment_html, report_headers, report_request
 from sources import SourceConfigError, load_sources, unlock_sources, visible_sources
+from streamlit.components.v1 import html as frame_html
 from theme import ThemeError, header_html, load_theme, welcome_html
 
 SHORTCUTS = {
@@ -62,6 +66,8 @@ def clear_chat():
     st.session_state["chat"] = {"history": [], "turns": []}
     st.session_state["downloads"] = {}
     st.session_state.pop("pending", None)
+    st.session_state.pop("report_owner", None)
+    st.session_state.pop("private_report", None)
 
 
 with st.sidebar:
@@ -106,6 +112,13 @@ chat_state = st.session_state.setdefault("chat", {"history": [], "turns": []})
 downloads = st.session_state.setdefault("downloads", {})
 groups_for_source = TOOL_GROUPS if source.access_code_env is None else ("Social Listening",)
 source_today = source.reference_date() if source_config else None
+report_key = os.environ.get(source.report_access_env) if source.report_access_env else None
+private_headers = None
+if report_key:
+    groups_for_source = ("Social Listening", "Krakatau reports")
+    if "report_owner" not in st.session_state:
+        st.session_state["report_owner"] = secrets.token_hex(32)
+    private_headers = report_headers(report_key, st.session_state["report_owner"])
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -125,6 +138,10 @@ def fetch(url):
 
 def show_report_actions(turn_index, step):
     result = step.get("result") or {}
+    if private_headers and result.get("report_id") and not result.get("error"):
+        if st.button("Buka halaman persetujuan", key=f"private-report-{turn_index}-{result['report_id']}"):
+            st.session_state["private_report"] = result["report_id"]
+            st.rerun()
     if result.get("approval_url"):
         summary = result.get("summary") or {}
         peak = summary.get("peak") or {}
@@ -142,6 +159,55 @@ def show_report_actions(turn_index, step):
                                        key=f"dl-{turn_index}-{ext}", use_container_width=True)
             except (AgentError, OSError) as error:
                 column.error(f"{ext.upper()}: {type(error).__name__}")
+
+
+def show_private_report(report_id):
+    if st.button("Kembali ke chat"):
+        st.session_state.pop("private_report", None)
+        st.rerun()
+    st.header("Persetujuan laporan")
+    try:
+        view = report_request(source.mcp_url, report_id, private_headers)
+    except ACCESS_ERRORS:
+        st.error("Laporan tidak tersedia untuk sesi ini.")
+        return
+    query, status = view["query"], view["status"]
+    st.text(f"{query['keyword']} · {query['start_date']} sampai {query['end_date']} (WIB)")
+    st.text(f"Sumber · {query['snapshot']}")
+    if summary := view.get("summary"):
+        st.text(f"{summary['total']} judul")
+        if peak := summary.get("peak"):
+            st.text(f"Puncak {peak['count']} judul pada {peak['at']}")
+    for item in view["outline"]:
+        st.text(item)
+    for warning in view["warnings"]:
+        st.text(warning)
+    if status in {"awaiting_approval", "failed"}:
+        retry = status == "failed"
+        if retry:
+            st.error("Render atau pemeriksaan laporan gagal.")
+        if st.button("Ulangi render" if retry else "Setujui outline dan render", type="primary"):
+            try:
+                report_request(source.mcp_url, report_id, private_headers, approve=True, retry=retry)
+            except ACCESS_ERRORS:
+                st.error("Persetujuan tidak dapat dikirim.")
+            else:
+                st.rerun()
+    elif status == "ready":
+        st.success("Laporan lulus pemeriksaan.")
+        for column, ext in zip(st.columns(2), view["formats"], strict=True):
+            with column:
+                if st.button(f"Siapkan {ext.upper()}"):
+                    filename = f"report.{ext}"
+                    try:
+                        data = report_request(source.mcp_url, report_id, private_headers, filename=filename)
+                    except ACCESS_ERRORS:
+                        st.error("Berkas tidak tersedia untuk sesi ini.")
+                    else:
+                        frame_html(attachment_html(filename, data), height=44)
+    else:
+        st.info("Sedang diproses.")
+        st.button("Cek status laporan")
 
 
 def show_review_card(step):
@@ -218,8 +284,10 @@ def ask(question):
     with st.chat_message("assistant"), st.spinner("Model sedang bekerja…"):
         try:
             tools, route = specs_for(groups, source.mcp_url, settings.review_mcp_url) if groups else ([], {})
+            caller = (routed_caller(route, make_caller=lambda url: mcp_caller(url, headers=private_headers))
+                      if private_headers else routed_caller(route))
             new, steps, answer = run_turn(chat_state["history"], question, openai_chat(profile),
-                                          routed_caller(route), tools, source_today=source_today)
+                                          caller, tools, source_today=source_today)
         except AgentError as error:
             st.error(str(error))
             return
@@ -236,6 +304,9 @@ def ask(question):
 st.markdown(header_html(THEME), unsafe_allow_html=True)
 if source_config:
     st.caption(f"Sumber data · {source.label} · tanggal acuan {source_today} WIB")
+if private_headers and st.session_state.get("private_report"):
+    show_private_report(st.session_state["private_report"])
+    st.stop()
 shortcuts = [label for label, (group, _) in SHORTCUTS.items() if group in groups_for_source]
 bar = st.columns(1 + len(shortcuts), vertical_alignment="center")
 with bar[0].popover("➕ Tools", use_container_width=True):
@@ -250,6 +321,8 @@ def shortcut(label):
     group, question = SHORTCUTS[label]
     if label == "Tanya data" and source.access_code_env is not None:
         question = "Berapa jumlah berita tentang banjir minggu lalu, dan bagaimana sentimennya?"
+    if label == "Laporan" and private_headers:
+        question = "Buatkan laporan berita tentang Krakatau minggu lalu."
     st.session_state[f"tool:{group}"] = True
     st.session_state["pending"] = question
 

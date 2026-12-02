@@ -9,7 +9,8 @@ from mcp import Client
 from starlette.testclient import TestClient
 
 from slmcp.config import load_config
-from slmcp.report_jobs import ReportJobs
+from slmcp.report import freeze_report_inputs
+from slmcp.report_jobs import REPORT_OWNER, REPORT_TOKEN, ReportJobs, ReportRenderer
 from slmcp.server import build_server
 
 CONFIG = Path(__file__).parents[1] / "config.example.yaml"
@@ -124,3 +125,87 @@ def test_rejected_render_can_retry_and_ready_job_survives_restart(tmp_path):
         assert ready == restarted.status(report_id)
     finally:
         restarted.executor.shutdown()
+
+
+def test_protected_report_needs_service_key_and_same_chat_owner(tmp_path):
+    rendered = []
+
+    def render(inputs, path):
+        rendered.append(inputs)
+        write_outputs(path, passed=True)
+
+    key = "k" * 43
+    owner = "a" * 64
+    authorized = {REPORT_TOKEN: key, REPORT_OWNER: owner}
+    other_chat = {**authorized, REPORT_OWNER: "b" * 64}
+    jobs = ReportJobs(tmp_path, ORIGIN, render, access_key=key)
+    config = replace(load_config(CONFIG), today="2026-11-10", max_analysis_days=31)
+    server = build_server(config, report_jobs=jobs, report_snapshot="fixture snapshot")
+    try:
+        app = server.streamable_http_app(stateless_http=True, json_response=True)
+        with TestClient(app, base_url=ORIGIN) as http:
+            def tool(name, args, headers=None):
+                response = http.post("/mcp", headers={"Accept": "application/json, text/event-stream",
+                                                      **(headers or {})}, json={
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": args},
+                })
+                assert response.status_code == 200, response.text
+                return json.loads(response.json()["result"]["content"][0]["text"])
+
+            assert tool("build_report", REQUEST) == {"error": "Report access denied"}
+            outline = tool("build_report", REQUEST, authorized)
+            assert outline["pages"] == 4 and "approval_url" not in outline
+            report_id = outline["report_id"]
+            url = f"/reports/{report_id}/approval"
+            assert rendered == []
+            assert http.get(url).status_code == 403
+            assert http.post(url, headers={REPORT_OWNER: owner}).status_code == 403
+            assert http.post(url, headers=other_chat).status_code == 404
+            assert tool("report_status", {"report_id": report_id}, other_chat)["error"] == "Report not found"
+            assert http.get(url, headers=authorized).json()["query"] == outline["query"]
+            assert http.get(f"/reports/{report_id}/report.pdf", headers=authorized).status_code == 404
+            assert http.post(url, headers=authorized).status_code == 202
+            assert http.post(url, headers=authorized).status_code == 200
+            for _ in range(100):
+                ready = tool("report_status", {"report_id": report_id}, authorized)
+                if ready["status"] == "ready":
+                    break
+                time.sleep(.01)
+            assert ready["formats"] == ["pptx", "pdf"] and "downloads" not in ready
+            assert len(rendered) == 1 and rendered[0]["facts"]["total"] == outline["summary"]["total"]
+            for ext in ready["formats"]:
+                file_url = f"/reports/{report_id}/report.{ext}"
+                assert http.get(file_url).status_code == 403
+                assert http.get(file_url, headers=other_chat).status_code == 404
+                received = http.get(file_url, headers=authorized)
+                assert received.content == f"{ext} output".encode()
+                assert received.headers["Cache-Control"] == "no-store"
+    finally:
+        jobs.executor.shutdown()
+
+
+def test_protected_inputs_read_live_data_once_and_freeze_prior_period():
+    from slmcp.config import build_adapter
+
+    config = replace(load_config(CONFIG), today="2026-11-10", max_analysis_days=31)
+    adapter = build_adapter(config)
+    search = adapter.search
+    requests = []
+
+    def record(keyword, start, end, **options):
+        requests.append((start.isoformat(), end.isoformat()))
+        return search(keyword, start, end, **options)
+
+    adapter.search = record
+    inputs = freeze_report_inputs(adapter, config, "banjir", "2026-11-01", "2026-11-09", snapshot="fixture")
+    assert requests == [("2026-10-23", "2026-11-09")]
+    assert inputs["data_available"] and inputs["facts"]["total"] > 0
+    assert inputs["query"]["snapshot"] == "fixture"
+    assert sum(day["count"] for day in inputs["facts"]["daily_trend"]) == inputs["facts"]["total"]
+
+
+def test_report_renderer_canonicalizes_root_credit_url():
+    render = ReportRenderer(Path("renderer.py"), "python", "Example", "https://example.test")
+    assert render.source_url == "https://example.test/"
+    assert replace(render, source_url="https://example.test/credits").source_url == "https://example.test/credits"

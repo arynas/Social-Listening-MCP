@@ -24,6 +24,7 @@ class Source:
     mcp_url: str
     today: str | None = None
     access_code_env: str | None = None
+    report_access_env: str | None = None
 
     def reference_date(self):
         return self.today or datetime.now(WIB).date().isoformat()
@@ -32,7 +33,9 @@ class Source:
 def _source(key, raw, default_url):
     if not isinstance(raw, dict):
         raise SourceConfigError("Set each data source to a mapping.")
-    allowed = {"label", "today"} if key == "default" else {"label", "today", "mcp_url", "access_code_env"}
+    allowed = {"label", "today"} if key == "default" else {
+        "label", "today", "mcp_url", "access_code_env", "report_access_env",
+    }
     if set(raw) - allowed:
         raise SourceConfigError("The data source contains unsupported fields.")
     label = raw.get("label")
@@ -58,7 +61,12 @@ def _source(key, raw, default_url):
         _ = parts.port
     except ValueError:
         raise SourceConfigError("Set a plain HTTP(S) MCP URL in mcp_url.") from None
-    return Source(key, label.strip(), url, today, env_name)
+    report_env = raw.get("report_access_env")
+    if report_env is not None:
+        if (not isinstance(report_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", report_env)
+                or report_env == env_name or parts.hostname not in {"127.0.0.1", "localhost", "::1"}):
+            raise SourceConfigError("Protected reports require a separate variable and a loopback MCP URL.")
+    return Source(key, label.strip(), url, today, env_name, report_env)
 
 
 def load_sources(default_url, path=None):

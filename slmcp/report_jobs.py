@@ -1,7 +1,9 @@
 """Approval, background execution and checked report downloads for Streamable HTTP."""
 
+import hmac
 import json
 import logging
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -13,7 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
 log = logging.getLogger(__name__)
 HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
@@ -27,6 +29,8 @@ FORMATS = {
     "report.pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "report.pdf": "application/pdf",
 }
+REPORT_TOKEN = "x-slmcp-report-token"
+REPORT_OWNER = "x-slmcp-report-owner"
 
 
 @dataclass(frozen=True)
@@ -36,9 +40,16 @@ class ReportRenderer:
     source_name: str
     source_url: str
 
+    def __post_init__(self):
+        parts = urlsplit(self.source_url)
+        if parts.scheme in {"http", "https"} and parts.netloc and not parts.path:
+            # The PDF exporter writes an explicit slash for links to the origin root.
+            object.__setattr__(self, "source_url", parts._replace(path="/").geturl())
+
     def __call__(self, inputs, directory):
         source = directory / "report-inputs.json"
         source.write_text(json.dumps(inputs, ensure_ascii=False), encoding="utf-8")
+        credit = inputs.get("source_credit", {"name": self.source_name, "url": self.source_url})
         subprocess.run(
             [
                 self.python,
@@ -51,9 +62,9 @@ class ReportRenderer:
                 "--output-dir",
                 str(directory),
                 "--source-name",
-                self.source_name,
+                credit["name"],
                 "--source-url",
-                self.source_url,
+                credit["url"],
             ],
             cwd=self.script.parent,
             capture_output=True,
@@ -65,7 +76,7 @@ class ReportRenderer:
 class ReportJobs:
     """One renderer per service. Status and completed files survive a process restart."""
 
-    def __init__(self, root, base_url, render):
+    def __init__(self, root, base_url, render, *, access_key=None):
         self.root = Path(root).resolve()
         parsed = urlsplit(base_url)
         loopback = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
@@ -81,13 +92,18 @@ class ReportJobs:
             raise ValueError("report base URL must be an HTTPS origin, or an HTTP loopback origin")
         self.origin = f"{parsed.scheme}://{parsed.netloc}"
         self.render = render
+        if access_key is not None and not re.fullmatch(r"[A-Za-z0-9_-]{32,}", access_key):
+            raise ValueError("protected reports require a URL-safe service key of at least 32 characters")
+        self.access_key = access_key
         self.root.mkdir(parents=True, exist_ok=True)
         self.database = self.root / "reports.sqlite3"
         with closing(self.connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, approval TEXT UNIQUE NOT NULL, "
-                "inputs TEXT NOT NULL, state TEXT NOT NULL)"
+                "inputs TEXT NOT NULL, state TEXT NOT NULL, owner TEXT)"
             )
+            if "owner" not in {row["name"] for row in db.execute("PRAGMA table_info(reports)")}:
+                db.execute("ALTER TABLE reports ADD COLUMN owner TEXT")
             db.execute("UPDATE reports SET state = 'failed' WHERE state IN ('queued', 'rendering')")
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="report-render")
 
@@ -96,41 +112,72 @@ class ReportJobs:
         db.row_factory = sqlite3.Row
         return db
 
-    def create(self, inputs):
+    @property
+    def protected(self):
+        return self.access_key is not None
+
+    def owner_for(self, headers):
+        if not self.protected or not headers:
+            return None
+        provided = headers.get(REPORT_TOKEN, "").encode()
+        owner = headers.get(REPORT_OWNER, "")
+        if hmac.compare_digest(provided, self.access_key.encode()) and re.fullmatch(r"[0-9a-f]{64}", owner):
+            return owner
+        return None
+
+    def create(self, inputs, *, owner=None):
+        if self.protected and owner is None:
+            raise ValueError("Protected reports require an owner.")
+        if self.protected and isinstance(self.render, ReportRenderer):
+            credit = {"name": self.render.source_name, "url": self.render.source_url}
+            inputs = {**inputs, "source_credit": credit}
         report_id, approval = (secrets.token_urlsafe(24) for _ in range(2))
         with closing(self.connect()) as db, db:
             db.execute(
-                "INSERT INTO reports VALUES (?, ?, ?, 'awaiting_approval')",
-                (report_id, approval, json.dumps(inputs, ensure_ascii=False)),
+                "INSERT INTO reports (id, approval, inputs, state, owner) "
+                "VALUES (?, ?, ?, 'awaiting_approval', ?)",
+                (report_id, approval, json.dumps(inputs, ensure_ascii=False), owner),
             )
+        result = self.preview(report_id, "awaiting_approval", inputs)
+        if not self.protected:
+            result["approval_url"] = f"{self.origin}/reports/approve/{approval}"
+        return result
+
+    @staticmethod
+    def preview(report_id, state, inputs):
         result = {
             "report_id": report_id,
-            "status": "awaiting_approval",
+            "status": state,
             "query": inputs["query"],
             "pages": len(inputs["outline"]),
             "outline": [s["title"] for s in inputs["outline"]],
             "warnings": inputs["warnings"],
-            "approval_url": f"{self.origin}/reports/approve/{approval}",
         }
         if inputs["data_available"]:
             result["summary"] = {"total": inputs["facts"]["total"], "peak": inputs["facts"]["peak"]}
         return result
 
-    def find(self, *, report_id=None, approval=None):
+    def find(self, *, report_id=None, approval=None, owner=None):
+        if self.protected and owner is None:
+            return None
         with closing(self.connect()) as db:
             return db.execute(
-                "SELECT * FROM reports WHERE id = ? OR approval = ?", (report_id, approval)
+                "SELECT * FROM reports WHERE (id = ? OR approval = ?) AND owner IS ?",
+                (report_id, approval, owner),
             ).fetchone()
 
-    def status(self, report_id):
-        job = self.find(report_id=report_id)
+    def status(self, report_id, *, owner=None):
+        job = self.find(report_id=report_id, owner=owner)
         if job is None:
             return {"error": "Report not found"}
         result = {"report_id": report_id, "status": job["state"]}
         if job["state"] == "ready":
-            result["downloads"] = {
-                ext: f"{self.origin}/reports/{report_id}/report.{ext}" for ext in ("pptx", "pdf")
-            }
+            if self.protected:
+                result["formats"] = ["pptx", "pdf"]
+            else:
+                result["downloads"] = {
+                    ext: f"{self.origin}/reports/{report_id}/report.{ext}" for ext in ("pptx", "pdf")
+                }
         if job["state"] == "failed":
             result["message"] = "Rendering or verification failed. Use the original approval page to retry."
         return result
@@ -213,8 +260,27 @@ def approval_page(job, jobs, *, queued=False):
 
 
 def add_report_routes(server, jobs):
+    @server.custom_route("/reports/{report_id}/approval", methods=["GET", "POST"], include_in_schema=False)
+    async def private_approval(request):
+        if not jobs.protected:
+            return PlainTextResponse("Report not found", status_code=404, headers=HEADERS)
+        owner = jobs.owner_for(request.headers)
+        if owner is None:
+            return PlainTextResponse("Report access denied", status_code=403, headers=HEADERS)
+        report_id = request.path_params["report_id"]
+        job = jobs.find(report_id=report_id, owner=owner)
+        if job is None:
+            return PlainTextResponse("Report not found", status_code=404, headers=HEADERS)
+        retry = request.query_params.get("retry") == "1"
+        queued = request.method == "POST" and jobs.approve(job, retry=retry)
+        status = jobs.status(report_id, owner=owner)
+        view = jobs.preview(report_id, status["status"], json.loads(job["inputs"]))
+        return JSONResponse({**view, **status}, status_code=202 if queued else 200, headers=HEADERS)
+
     @server.custom_route("/reports/approve/{approval}", methods=["GET", "POST"], include_in_schema=False)
     async def approve(request):
+        if jobs.protected:
+            return PlainTextResponse("Report access denied", status_code=403, headers=HEADERS)
         if request.method == "POST" and request.headers.get("origin") != jobs.origin:
             return PlainTextResponse("Wrong approval origin", status_code=403, headers=HEADERS)
         job = jobs.find(approval=request.path_params["approval"])
@@ -227,7 +293,10 @@ def add_report_routes(server, jobs):
     @server.custom_route("/reports/{report_id}/{filename}", methods=["GET"], include_in_schema=False)
     async def download(request):
         filename = request.path_params["filename"]
-        job = jobs.find(report_id=request.path_params["report_id"])
+        owner = jobs.owner_for(request.headers)
+        if jobs.protected and owner is None:
+            return PlainTextResponse("Report access denied", status_code=403, headers=HEADERS)
+        job = jobs.find(report_id=request.path_params["report_id"], owner=owner)
         if filename not in FORMATS or job is None or job["state"] != "ready":
             return PlainTextResponse("Report file not found", status_code=404, headers=HEADERS)
         path = jobs.root / job["id"] / filename
