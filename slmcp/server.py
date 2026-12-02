@@ -11,12 +11,14 @@ arguments, duration, result count and error class. Post text is never logged.
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 
 from slmcp import __version__
 from slmcp.adapters.base import QueryError, parse_day
@@ -25,7 +27,7 @@ from slmcp.compare import fit as fit_comparison
 from slmcp.config import build_adapter, load_config
 from slmcp.recap import fit as fit_recap
 from slmcp.recap import from_config, news_recap, resolve_period, social_recap
-from slmcp.report import build_report_inputs
+from slmcp.report import build_report_inputs, freeze_report_inputs
 from slmcp.report_jobs import ReportJobs, ReportRenderer, add_report_routes
 from slmcp.schema import WIB
 from slmcp.spikes import detect_spikes
@@ -249,14 +251,18 @@ def build_server(config, *, report_jobs=None, report_snapshot=None):
 
 
 def add_report_tools(server, adapter, config, jobs, snapshot):
+    approval_help = ("Use the app's approval page. " if jobs.protected else "Show the approval link. ")
     @server.tool(name="build_report", structured_output=False, description=(
         "Prepare an outline for a news report. Dates have start and end in YYYY-MM-DD (WIB). Use the "
-        "four-slide news-pilot template. Show the outline, warnings and approval link, then wait for the "
-        "user to approve on that page. Rendering starts only after approval. Keep the report_id."
+        "four-slide news-pilot template. Show the outline and warnings. " + approval_help +
+        "Wait for the user to approve. Rendering starts only after approval. Keep the report_id."
     ))
     def build_report(
-        keyword: str, dates: dict[str, str], pages: int = 4, template: str = "news-pilot"
+        ctx: Context, keyword: str, dates: dict[str, str], pages: int = 4, template: str = "news-pilot"
     ) -> str:
+        owner = jobs.owner_for(ctx.headers)
+        if jobs.protected and owner is None:
+            return compact({"error": "Report access denied"})
         problem = check_keyword(keyword)
         if problem:
             return compact({"error": problem})
@@ -265,21 +271,25 @@ def add_report_tools(server, adapter, config, jobs, snapshot):
         if set(dates) != {"start", "end"}:
             return compact({"error": "dates must contain start and end (YYYY-MM-DD)."})
         try:
-            inputs = build_report_inputs(
+            prepare = freeze_report_inputs if jobs.protected else build_report_inputs
+            inputs = prepare(
                 adapter, config, keyword, dates["start"], dates["end"], snapshot=snapshot,
             )
         except QueryError as exc:
             return compact({"error": str(exc)})
         if inputs["data_available"] and inputs["facts"]["peak"] is None:
             inputs["outline"].insert(2, {"title": "No matching headlines", "uses": ["facts.total"]})
-        return compact(jobs.create(inputs))
+        return compact(jobs.create(inputs, owner=owner))
 
     @server.tool(name="report_status", structured_output=False, description=(
-        "Look up a report by its report_id. Show progress while queued or rendering. When ready, return "
-        "the exact PowerPoint and PDF download URLs. On failure ask the user to retry in the approval page."
+        "Look up a report by its report_id. Show progress while queued or rendering. When ready, show "
+        "the returned download options. On failure ask the user to retry in the approval page."
     ))
-    def report_status(report_id: str) -> str:
-        return compact(jobs.status(report_id))
+    def report_status(ctx: Context, report_id: str) -> str:
+        owner = jobs.owner_for(ctx.headers)
+        if jobs.protected and owner is None:
+            return compact({"error": "Report access denied"})
+        return compact(jobs.status(report_id, owner=owner))
 
     add_report_routes(server, jobs)
 
@@ -305,9 +315,12 @@ def main(argv=None):
     ap.add_argument("--report-snapshot", help="dataset version shown in report inputs")
     ap.add_argument("--report-source-name", help="name of the data source to credit")
     ap.add_argument("--report-source-url", help="source credit link checked in the exports")
+    ap.add_argument("--report-access-env", help="variable name for the protected report service key")
     args = ap.parse_args(argv)
     setup_logging()
     jobs = None
+    if args.report_access_env and args.report_renderer is None:
+        ap.error("--report-access-env requires --report-renderer")
     if args.report_renderer is not None:
         if args.transport != "streamable-http":
             ap.error("reports require streamable-http for approvals and downloads")
@@ -318,8 +331,11 @@ def main(argv=None):
             ap.error("--report-renderer must point to an existing script")
         render = ReportRenderer(script, args.report_python, args.report_source_name, args.report_source_url)
         base_url = args.report_base_url or f"http://{args.host}:{args.port}"
+        access_key = os.environ.get(args.report_access_env) if args.report_access_env else None
+        if args.report_access_env and not access_key:
+            ap.error("the protected report service key is missing")
         try:
-            jobs = ReportJobs(args.report_dir, base_url, render)
+            jobs = ReportJobs(args.report_dir, base_url, render, access_key=access_key)
         except ValueError as exc:
             ap.error(str(exc))
     server = build_server(load_config(args.config), report_jobs=jobs, report_snapshot=args.report_snapshot)

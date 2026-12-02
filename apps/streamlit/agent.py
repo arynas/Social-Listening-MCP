@@ -8,11 +8,13 @@ import asyncio
 import json
 import os
 import re
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from httpx2 import AsyncClient
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -145,8 +147,12 @@ async def _list_tools(url):
             return (await session.list_tools()).tools
 
 
-async def _call_tool(url, name, arguments):
-    async with streamable_http_client(url) as (read, write):
+async def _call_tool(url, name, arguments, *, headers=None):
+    async with AsyncExitStack() as stack:
+        client = None
+        if headers:
+            client = await stack.enter_async_context(AsyncClient(headers=headers, trust_env=False))
+        read, write = await stack.enter_async_context(streamable_http_client(url, http_client=client))
         async with ClientSession(read, write, read_timeout_seconds=120) as session:
             await session.initialize()
             reply = await session.call_tool(name, arguments)
@@ -201,10 +207,11 @@ def routed_caller(route, make_caller=None):
     return call
 
 
-def mcp_caller(url):
+def mcp_caller(url, *, headers=None):
     def call(name, arguments):
         try:
-            return asyncio.run(_call_tool(url, name, arguments))
+            options = {"headers": headers} if headers else {}
+            return asyncio.run(_call_tool(url, name, arguments, **options))
         except Exception as error:
             raise AgentError(f"Tool {name} failed: {type(error).__name__}") from error
     return call
