@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 
 from slmcp.config import load_config
 from slmcp.report import freeze_report_inputs
-from slmcp.report_jobs import REPORT_OWNER, REPORT_TOKEN, ReportJobs
+from slmcp.report_jobs import REPORT_OWNER, REPORT_TOKEN, ReportJobs, ReportRenderer
 from slmcp.server import build_server
 
 CONFIG = Path(__file__).parents[1] / "config.example.yaml"
@@ -203,3 +203,9 @@ def test_protected_inputs_read_live_data_once_and_freeze_prior_period():
     assert inputs["data_available"] and inputs["facts"]["total"] > 0
     assert inputs["query"]["snapshot"] == "fixture"
     assert sum(day["count"] for day in inputs["facts"]["daily_trend"]) == inputs["facts"]["total"]
+
+
+def test_report_renderer_canonicalizes_root_credit_url():
+    render = ReportRenderer(Path("renderer.py"), "python", "Example", "https://example.test")
+    assert render.source_url == "https://example.test/"
+    assert replace(render, source_url="https://example.test/credits").source_url == "https://example.test/credits"

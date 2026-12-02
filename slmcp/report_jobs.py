@@ -40,6 +40,12 @@ class ReportRenderer:
     source_name: str
     source_url: str
 
+    def __post_init__(self):
+        parts = urlsplit(self.source_url)
+        if parts.scheme in {"http", "https"} and parts.netloc and not parts.path:
+            # The PDF exporter writes an explicit slash for links to the origin root.
+            object.__setattr__(self, "source_url", parts._replace(path="/").geturl())
+
     def __call__(self, inputs, directory):
         source = directory / "report-inputs.json"
         source.write_text(json.dumps(inputs, ensure_ascii=False), encoding="utf-8")
