@@ -36,6 +36,14 @@ def check_analysis(candidate, evidence, judge, *, record=None):
     name = "analysis.json"
     try:
         brief = json.loads((candidate / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return [finding("analysis", "analyst", name, "brief", str(error), "evidence.json")]
+    return assess_analysis(brief, evidence, judge, record=record)
+
+
+def assess_analysis(brief, evidence, judge, *, record=None):
+    name = "analysis.json"
+    try:
         if not isinstance(brief, dict):
             raise PilotError("Analysis brief must be a JSON object")
         if not evidence["data_available"]:
@@ -57,7 +65,7 @@ def check_analysis(candidate, evidence, judge, *, record=None):
             sources.update(available)
         elif submitted is not None:
             raise PilotError("The brief contains uncollected context")
-    except (OSError, ValueError) as error:
+    except ValueError as error:
         return [finding("analysis", "analyst", name, "brief", str(error), "evidence.json")]
 
     if judge is None:

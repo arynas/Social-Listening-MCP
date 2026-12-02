@@ -95,6 +95,11 @@ page stays in the same chat session. Both exports become available after the che
 chat open until the two files are saved. Starting a new chat or switching sources ends access to its
 report page and exports. Report controls on the default source keep their existing URLs.
 
+Once the checker passes, select **Jalankan review final** in the same approval page. The selected model
+uses the report's frozen evidence for the brief and its review. The final approval shows the findings and
+the digest of the exact version. **Setujui final** records one local simulated delivery. **Tolak final**
+closes the review. Create a new report to submit a replacement. The final decision stays in the chat UI.
+
 Use `scripts/render_frozen_report.py` as `--report-renderer` with the checked `llm-report-kit` installed
 in `--report-python`. The private job freezes the selected news rows, comparison, coverage and source
 credit before approval. The renderer works from those saved inputs. Give the service a private report

@@ -20,7 +20,7 @@ from uuid import uuid4
 from slmcp import __version__
 from slmcp.analyst import NewsRequest, PilotError, collect, make_brief, openai_analyst, public_facts
 from slmcp.context import brief_markdown, collect_context
-from slmcp.reviewer import review_candidate
+from slmcp.reviewer import assess_analysis, review_candidate
 
 SNAPSHOT = "data-2026-10-v2"
 PILOT_TZ = "Asia/Jakarta"
@@ -28,6 +28,11 @@ APPROVED_FILES = ("outline/outline.md", "outline/report-inputs.json", "analysis.
 REPORT_FILES = ("report.pptx", "report.pdf", "analysis.json", "report-inputs.json", "check_report.json",
                 "review.json")
 MAX_REVISIONS = 2
+FROZEN_BRIEF_INSTRUCTIONS = """Write one or two findings about aggregate headline counts.
+Cite the exact evidence key: peak for the highest day, trend for observed changes across days,
+change for the direction of a complete period comparison, or volume for the total.
+Keep one observation per finding. Use plain directions such as higher, lower, or unchanged.
+Avoid claims about topic dominance, causes, or impacts. The report figures support counts and trends."""
 
 
 def read_json(path):
@@ -175,6 +180,28 @@ def render_draft(run_kit, data_dir, inputs_path, candidate, brief):
     run_kit("build", "--data-dir", data_dir, "--inputs", inputs_path, "--out", candidate)
     if brief.is_file():
         shutil.copyfile(brief, candidate / "analysis.json")
+
+
+def review_frozen_brief(evidence, chat, model):
+    """Run the analyst and reviewer against the already checked report's evidence."""
+    brief = make_brief(evidence, chat, model, instructions=FROZEN_BRIEF_INSTRUCTIONS)
+    drafts = []
+    for revision in range(MAX_REVISIONS + 1):
+        verdicts = []
+        findings = assess_analysis(brief, evidence, chat, record=verdicts.extend)
+        drafts.append({"brief": brief, "verdicts": verdicts})
+        if not findings:
+            return drafts
+        if revision == MAX_REVISIONS:
+            break
+        supported = [brief["findings"][row["index"] - 1] for row in verdicts if row["supported"]]
+        if supported:
+            brief = {**brief, "findings": supported}
+        else:
+            brief = make_brief(
+                evidence, chat, model, feedback=findings, instructions=FROZEN_BRIEF_INSTRUCTIONS,
+            )
+    raise PilotError("The analysis still has unresolved reviewer findings")
 
 
 def review_and_revise(run, run_kit, data_dir, inputs_path, inputs, evidence, judge, model):

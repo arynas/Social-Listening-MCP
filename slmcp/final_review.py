@@ -20,7 +20,7 @@ from mcp.types import ToolAnnotations
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import HTMLResponse, PlainTextResponse, Response
 
-from slmcp.actions import action_decision, action_event, delivery_action, execute_checked_action
+from slmcp.actions import action_decision, action_event, check_action, delivery_action, execute_checked_action
 from slmcp.analyst import NewsRequest, PilotError, openai_analyst
 from slmcp.context import brief_markdown
 from slmcp.orchestrator import failure_message, read_json, start_run
@@ -141,13 +141,36 @@ class FinalReviews:
                 version = previous["version"] + 1
                 conn.execute("UPDATE reviews SET current = ?, state = ?, note = '' WHERE id = ?",
                              (version, PENDING, review_id))
-            token = secrets.token_urlsafe(24)
-            conn.execute("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?)",
-                         (token, review_id, version, trace["run_id"], digest, encoded_manifest))
-            conn.executemany("INSERT INTO artifacts VALUES (?, ?, ?)",
-                             [(token, name, data) for name, data in files.items()])
-            self.event(conn, review_id, version, "published")
-            return self.lookup(conn, "v.token = ?", token)
+            return self._save_version(
+                conn, review_id, version, trace["run_id"], files, digest, encoded_manifest,
+            )
+
+    def _save_version(self, conn, review_id, version, run_id, files, digest, encoded_manifest):
+        token = secrets.token_urlsafe(24)
+        conn.execute("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?)",
+                     (token, review_id, version, run_id, digest, encoded_manifest))
+        conn.executemany("INSERT INTO artifacts VALUES (?, ?, ?)",
+                         [(token, name, data) for name, data in files.items()])
+        self.event(conn, review_id, version, "published")
+        return self.lookup(conn, "v.token = ?", token)
+
+    def publish_checked_job(self, report_id, scope, files):
+        """Atomically publish the first reviewed bundle for a protected report job."""
+        manifest = {f"report/{name}": hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        encoded_manifest = json.dumps(manifest, sort_keys=True)
+        digest = hashlib.sha256(encoded_manifest.encode()).hexdigest()
+        with self.transaction() as conn:
+            existing = self.lookup(conn, "v.review_id = ? AND v.version = r.current", report_id)
+            if existing is not None:
+                return existing
+            conn.execute("INSERT INTO reviews (id, scope, current, state) VALUES (?, ?, 1, ?)",
+                         (report_id, json.dumps(scope, sort_keys=True), PENDING))
+            report = self._save_version(conn, report_id, 1, report_id, files, digest, encoded_manifest)
+            action = delivery_action(report["version"], report["digest"])
+            result = check_action(action, checks_passed=True)
+            self.event(conn, report_id, 1, "action_checked",
+                       json.dumps(action_event(action, result, checks_passed=True), sort_keys=True))
+            return report
 
     @staticmethod
     def lookup(conn, where, value):
