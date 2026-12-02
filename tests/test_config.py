@@ -25,6 +25,7 @@ def write(tmp_path, text):
 def test_example_config_loads_and_builds_the_csv_adapter():
     config = load_config(ROOT / "config.example.yaml")
     assert config.model.name == "Qwen3.6-27B" and config.model.api_key() is None
+    assert config.max_analysis_days is None
     adapter = build_adapter(config)
     assert isinstance(adapter, FileAdapter) and adapter.skipped == 0 and len(adapter.posts) == 80
 
@@ -104,6 +105,14 @@ def test_bad_configs_are_refused_with_the_field_name(raw, match):
 def test_invalid_yaml_is_refused(tmp_path):
     with pytest.raises(ConfigError, match="not valid YAML"):
         load_config(write(tmp_path, "data_source: [unclosed\n"))
+
+
+@pytest.mark.parametrize("invalid", [0, -1, True, "31", 3.5])
+def test_analysis_limit_requires_a_positive_integer(invalid):
+    raw = {"data_source": {"adapter": "csv", "path": str(ROOT / "examples" / "posts_sample.csv")},
+           "model": MODEL, "max_analysis_days": invalid}
+    with pytest.raises(ConfigError, match="max_analysis_days: give a positive integer"):
+        parse_config(raw)
 
 
 def test_plugin_loaded_from_yaml_serves_synthetic_posts_through_mcp(tmp_path, monkeypatch):

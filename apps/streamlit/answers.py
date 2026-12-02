@@ -130,8 +130,11 @@ def data_answer(steps):
         if name not in RENDER:
             continue
         result = step.get("result")
+        notices = result.get("must_tell_user", []) if isinstance(result, dict) else []
+        warnings = [literal(line) for line in notices]
         if step.get("error") or not isinstance(result, dict) or "error" in result:
-            answers.append(f"Data dari **{literal(name)}** belum tersedia. Lihat pesan tool di panel.")
+            message = f"Data dari **{literal(name)}** belum tersedia. Lihat pesan tool di panel."
+            answers.append("\n\n".join([*warnings, message]))
             continue
         if result.get("data_available") is False:
             asked, coverage = result.get("asked_period") or {}, result.get("data_covers") or {}
@@ -148,7 +151,9 @@ def data_answer(steps):
             lines = [scope, *RENDER[name](result, noun)]
         else:
             lines = ["Tool tidak memberikan status ketersediaan data. Lihat hasil di panel."]
-        lines.extend(literal(line) for line in result.get("must_tell_user", []))
+        if result.get("period_limit") and warnings:
+            lines.insert(0, warnings.pop(0))
+        lines.extend(warnings)
         answers.append("\n\n".join(filter(None, lines)))
     if answers and any(step["name"] not in RENDER for step in steps):
         answers.append("Hasil tool lain dalam giliran ini tersedia di panel.")
