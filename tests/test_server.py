@@ -1,22 +1,26 @@
 import asyncio
 import io
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
 from mcp import Client
 
+from apps.streamlit.answers import data_answer
+from slmcp.adapters.base import Adapter, QueryError, filter_posts
 from slmcp.config import parse_config
+from slmcp.schema import from_dict
 from slmcp.server import build_server, check_keyword, main, setup_logging
 
 ROOT = Path(__file__).parent.parent
 SAMPLE = ROOT / "examples" / "posts_sample.csv"
 
 
-def server_and_log(today="2026-11-10"):
+def server_and_log(today="2026-11-10", **settings):
     source = {"adapter": "csv", "path": str(SAMPLE), "sentiment_labels": "model"}
     config = parse_config({"data_source": source, "today": today,
-                           "model": {"endpoint": "http://localhost:8000/v1", "name": "m"}})
+                           "model": {"endpoint": "http://localhost:8000/v1", "name": "m"}, **settings})
     stream = io.StringIO()
     setup_logging(stream)
     return build_server(config), stream
@@ -131,6 +135,95 @@ def test_bad_calls_return_a_clear_error_and_are_logged(args, error, error_class)
     assert "relative_dates" not in result  # no list of other dates to pick from
     [line] = log_lines(stream)
     assert line["error"] == error_class and line["result_count"] is None
+
+
+@pytest.fixture
+def recording_adapter(monkeypatch):
+    class RecordingAdapter(Adapter):
+        def __init__(self):
+            self.windows = []
+            self.rows = [from_dict({"date": day + "T10:00:00+07:00", "text": "banjir dan gempa",
+                                    "source": "Sample", "platform": platform, "url": "https://example.com/1"})
+                         for day in ("2026-09-14", "2026-09-15", "2026-10-15")
+                         for platform in ("news", "facebook")]
+
+        def _search(self, keyword, start, end):
+            self.windows.append((start, end))
+            return filter_posts(self.rows, keyword, start, end)
+
+    adapter = RecordingAdapter()
+    monkeypatch.setattr("slmcp.server.build_adapter", lambda _config: adapter)
+    return adapter
+
+
+@pytest.mark.parametrize(("tool", "expected_windows"), [
+    ("news_recap", [("2026-09-15", "2026-10-15")]),
+    ("social_recap", [("2026-09-15", "2026-10-15")]),
+    ("compare_keywords", [("2026-09-15", "2026-10-15")] * 2),
+    ("detect_spikes", [("2026-09-08", "2026-10-15")]),
+    ("entity_trend", [("2026-09-15", "2026-10-15"), ("2026-08-15", "2026-09-14")]),
+])
+def test_analysis_limit_shows_applied_range_and_keeps_lookback(recording_adapter, tool, expected_windows):
+    server, stream = server_and_log(today="2026-10-15", max_analysis_days=31)
+    query = {"keywords": ["banjir", "gempa"]} if tool == "compare_keywords" else {"keyword": "banjir"}
+    args = {**query, "start_date": "2026-09-01", "end_date": "2026-10-15"}
+    is_error, result = call(server, tool, args)
+    assert not is_error and result["data_available"]
+    assert list(result)[0] == "must_tell_user"
+    assert result["period_limit"] == {
+        "max_days": 31, "requested": {"start": "2026-09-01", "end": "2026-10-15"},
+        "applied": {"start": "2026-09-15", "end": "2026-10-15"},
+    }
+    assert (result["start_date"], result["end_date"]) == ("2026-09-15", "2026-10-15")
+    assert recording_adapter.windows == [(date.fromisoformat(a), date.fromisoformat(b))
+                                         for a, b in expected_windows]
+    if tool == "compare_keywords":
+        assert [entry["total"] for entry in result["per_keyword"]] == [2, 2]
+    else:
+        assert result["total"] == 2
+    if tool == "entity_trend":
+        assert result["change"]["previous_total"] == 1
+    warning = "Rentang 2026-09-01 sampai 2026-10-15 dipotong ke 31 hari terakhir"
+    assert result["must_tell_user"][0].startswith(warning)
+    assert data_answer([{"name": tool, "result": result}]).startswith(warning)
+    assert log_lines(stream)[0]["args"]["start_date"] == "2026-09-01"
+
+
+def test_analysis_limit_preserves_exact_limit_and_unconfigured_results(recording_adapter):
+    args = {"keyword": "banjir", "start_date": "2026-09-15", "end_date": "2026-10-15"}
+    limited, _ = server_and_log(today="2026-10-15", max_analysis_days=31)
+    baseline, _ = server_and_log(today="2026-10-15")
+    assert call(limited, "news_recap", args) == call(baseline, "news_recap", args)
+    _, broader = call(baseline, "news_recap", {**args, "start_date": "2026-09-01"})
+    assert broader["total"] == 3 and "period_limit" not in broader
+
+
+def test_analysis_limit_resolves_relative_dates_against_source_today(recording_adapter):
+    server, _ = server_and_log(today="2026-10-15", max_analysis_days=3)
+    _, result = call(server, "news_recap", {"keyword": "banjir", "period": "bulan lalu"})
+    assert result["period_limit"]["requested"] == {"start": "2026-09-01", "end": "2026-09-30"}
+    assert (result["start_date"], result["end_date"]) == ("2026-09-28", "2026-09-30")
+
+
+def test_analysis_limit_keeps_future_ranges_invalid(recording_adapter):
+    server, _ = server_and_log(today="2026-10-15", max_analysis_days=31)
+    _, result = call(server, "news_recap", {"keyword": "banjir", "start_date": "2026-09-01",
+                                           "end_date": "2026-10-16"})
+    assert "in the future" in result["error"] and not recording_adapter.windows
+    assert "period_limit" not in result
+
+
+def test_analysis_limit_still_warns_if_the_limited_query_fails(recording_adapter, monkeypatch):
+    def over_row_limit(*_):
+        raise QueryError("The result exceeds the row cap. Use a shorter period.")
+
+    monkeypatch.setattr(recording_adapter, "_search", over_row_limit)
+    server, _ = server_and_log(today="2026-10-15", max_analysis_days=31)
+    _, result = call(server, "news_recap", {"keyword": "banjir", "start_date": "2026-09-01",
+                                           "end_date": "2026-10-15"})
+    assert "exceeds the row cap" in result["error"] and "total" not in result
+    answer = data_answer([{"name": "news_recap", "result": result}])
+    assert "dipotong ke 31 hari" in answer and "belum tersedia" in answer
 
 
 def test_check_keyword():

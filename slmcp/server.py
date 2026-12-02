@@ -13,21 +13,26 @@ import json
 import logging
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from mcp.server import MCPServer
 
 from slmcp import __version__
-from slmcp.adapters.base import QueryError
+from slmcp.adapters.base import QueryError, parse_day
 from slmcp.compare import compare_keywords
+from slmcp.compare import fit as fit_comparison
 from slmcp.config import build_adapter, load_config
-from slmcp.recap import from_config, news_recap, social_recap
+from slmcp.recap import fit as fit_recap
+from slmcp.recap import from_config, news_recap, resolve_period, social_recap
 from slmcp.report import build_report_inputs
 from slmcp.report_jobs import ReportJobs, ReportRenderer, add_report_routes
+from slmcp.schema import WIB
 from slmcp.spikes import detect_spikes
+from slmcp.spikes import fit as fit_spikes
 from slmcp.spikes import from_config as spikes_config
 from slmcp.trend import entity_trend
+from slmcp.trend import fit as fit_trend
 from slmcp.trend import from_config as trend_config
 
 MAX_KEYWORD_CHARS = 60
@@ -88,6 +93,9 @@ Report the numbers as returned; change is null if the earlier period has no data
 from the result. Tell the user every must_tell_user line.
 """ + PERIOD_RULE
 
+ANALYSIS_LIMIT_RULE = ("\nPass the full period in one call. If it exceeds the source limit, the tool returns "
+                       "the latest days within that period and a warning. Do not split the requested period.")
+
 
 def check_keyword(keyword):
     """A short error message for keywords the tools can't use, or None if the keyword is fine."""
@@ -104,6 +112,22 @@ def compact(result):
     return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 
 
+def capped_period(period, start_date, end_date, today, max_days):
+    """Keep the last max_days inclusive days. Let the tool handle invalid periods as usual."""
+    try:
+        start, end, _ = resolve_period(period, start_date, end_date, today)
+        start, end = parse_day(start, "start_date"), parse_day(end, "end_date")
+    except QueryError:
+        return None
+    if end > today or (end - start).days < max_days:
+        return None
+    return {
+        "max_days": max_days,
+        "requested": {"start": start.isoformat(), "end": end.isoformat()},
+        "applied": {"start": (end - timedelta(days=max_days - 1)).isoformat(), "end": end.isoformat()},
+    }
+
+
 def build_server(config, *, report_jobs=None, report_snapshot=None):
     """An MCPServer whose tools read from the config's data source."""
     adapter = build_adapter(config)
@@ -114,6 +138,34 @@ def build_server(config, *, report_jobs=None, report_snapshot=None):
 
     spike_options = spikes_config(config)
     tool_options = {"detect_spikes": spike_options, "entity_trend": trend_config(config)}
+    fit_result = {news_recap: fit_recap, social_recap: fit_recap, compare_keywords: fit_comparison,
+                  detect_spikes: fit_spikes, entity_trend: fit_trend}
+    limit = config.max_analysis_days
+    limit_rule = ANALYSIS_LIMIT_RULE if limit is not None else ""
+
+    def analyse(fn, query, period, start_date, end_date, settings, **extra):
+        args = (start_date or None, end_date or None)
+        if limit is None:
+            return fn(adapter, query, *args, period=period or None, **settings, **extra)
+        today = parse_day(config.today, "today") if config.today else datetime.now(WIB).date()
+        settings = {**settings, "today": today}
+        limited = capped_period(period, *args, today, limit)
+        if limited is None:
+            return fn(adapter, query, *args, period=period or None, **settings, **extra)
+
+        start, end = limited["applied"]["start"], limited["applied"]["end"]
+        result = fn(adapter, query, start, end, **settings, **extra)
+        requested = limited["requested"]
+        if config.language == "id":
+            warning = (f"Rentang {requested['start']} sampai {requested['end']} dipotong ke {limit} hari "
+                       f"terakhir dalam periode tersebut, {start} sampai {end} (WIB).")
+        else:
+            warning = (f"The requested range {requested['start']} to {requested['end']} was shortened to "
+                       f"its last {limit} days, {start} to {end} (WIB).")
+        result["period_limit"] = limited
+        result["data_warnings"] = [warning, *result.get("data_warnings", [])]
+        result = {"must_tell_user": [warning, *result.pop("must_tell_user", [])], **result}
+        return fit_result[fn](result) if "output_tokens_estimate" in result else result
 
     def run(tool, recap_fn, keyword, period, start_date, end_date, **extra):
         started = time.monotonic()
@@ -121,8 +173,8 @@ def build_server(config, *, report_jobs=None, report_snapshot=None):
         if problem:
             result = {"error": problem}
         else:
-            result = recap_fn(adapter, keyword, start_date or None, end_date or None, period=period or None,
-                              **tool_options.get(tool, options), **extra)
+            result = analyse(recap_fn, keyword, period, start_date, end_date, tool_options.get(tool, options),
+                             **extra)
         if "error" in result:
             error = "bad_keyword" if problem else "bad_request"
         else:
@@ -140,27 +192,28 @@ def build_server(config, *, report_jobs=None, report_snapshot=None):
         return result
 
     # Results go out as compact JSON text: the SDK would pretty-print a dict, which costs ~40% more tokens.
-    @server.tool(name="news_recap", description=NEWS_DESCRIPTION, structured_output=False)
+    @server.tool(name="news_recap", description=NEWS_DESCRIPTION + limit_rule, structured_output=False)
     def news_tool(keyword: str, period: str = "", start_date: str = "", end_date: str = "") -> str:
         return compact(run("news_recap", news_recap, keyword, period, start_date, end_date))
 
-    @server.tool(name="social_recap", description=SOCIAL_DESCRIPTION, structured_output=False)
+    @server.tool(name="social_recap", description=SOCIAL_DESCRIPTION + limit_rule, structured_output=False)
     def social_tool(keyword: str, period: str = "", start_date: str = "", end_date: str = "") -> str:
         return compact(run("social_recap", social_recap, keyword, period, start_date, end_date))
 
-    @server.tool(name="detect_spikes", description=SPIKES_DESCRIPTION, structured_output=False)
+    @server.tool(name="detect_spikes", description=SPIKES_DESCRIPTION + limit_rule, structured_output=False)
     def spikes_tool(keyword: str, period: str = "", start_date: str = "", end_date: str = "",
                     source: str = "news") -> str:
         return compact(run("detect_spikes", detect_spikes, keyword, period, start_date, end_date,
                            source="social" if source == "social" else "news"))
 
-    @server.tool(name="entity_trend", description=TREND_DESCRIPTION, structured_output=False)
+    @server.tool(name="entity_trend", description=TREND_DESCRIPTION + limit_rule, structured_output=False)
     def trend_tool(keyword: str, period: str = "", start_date: str = "", end_date: str = "",
                    source: str = "news") -> str:
         return compact(run("entity_trend", entity_trend, keyword, period, start_date, end_date,
                            source="social" if source == "social" else "news"))
 
-    @server.tool(name="compare_keywords", description=COMPARE_DESCRIPTION, structured_output=False)
+    @server.tool(name="compare_keywords", description=COMPARE_DESCRIPTION + limit_rule,
+                 structured_output=False)
     def compare_tool(keywords: list[str], period: str = "", start_date: str = "", end_date: str = "",
                      source: str = "news") -> str:
         started = time.monotonic()
@@ -169,9 +222,8 @@ def build_server(config, *, report_jobs=None, report_snapshot=None):
         if problem:
             result = {"error": problem}
         else:
-            result = compare_keywords(adapter, words, start_date or None, end_date or None,
-                                      period=period or None,
-                                      source="social" if source == "social" else "news", **options)
+            result = analyse(compare_keywords, words, period, start_date, end_date, options,
+                             source="social" if source == "social" else "news")
         if "error" in result:
             error = "bad_keyword" if problem else "bad_request"
         else:

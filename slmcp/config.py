@@ -80,6 +80,7 @@ class Config:
     today: str | None = None  # frozen "today" (YYYY-MM-DD) for a fixed snapshot; None = the real date
     spikes: Spikes = field(default_factory=Spikes)
     trend: Trend = field(default_factory=Trend)
+    max_analysis_days: int | None = None
 
 
 def _find_secrets(node, where=""):
@@ -227,6 +228,9 @@ def parse_config(raw, base_dir="."):
             today = date.fromisoformat(str(today)).isoformat()
         except ValueError:
             raise ConfigError(f"today: {today!r} is not a date; use YYYY-MM-DD, e.g. 2026-10-15") from None
+    max_analysis_days = raw.get("max_analysis_days")
+    if max_analysis_days is not None and (type(max_analysis_days) is not int or max_analysis_days < 1):
+        raise ConfigError("max_analysis_days: give a positive integer or leave it empty")
     endpoint, name = model.get("endpoint"), model.get("name")
     if not isinstance(endpoint, str) or not endpoint.startswith(("http://", "https://")):
         raise ConfigError("model.endpoint: give an http(s) URL, e.g. http://localhost:8000/v1")
@@ -241,7 +245,8 @@ def parse_config(raw, base_dir="."):
         timezone=_zone(raw.get("timezone", "Asia/Jakarta"), "timezone"),
         today=today,
         spikes=_spikes(raw.get("spikes")),
-        trend=_trend(raw.get("trend")))
+        trend=_trend(raw.get("trend")),
+        max_analysis_days=max_analysis_days)
 
 
 def load_config(path):

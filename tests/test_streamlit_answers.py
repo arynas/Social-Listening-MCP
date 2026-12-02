@@ -90,13 +90,19 @@ def test_plain_chat_and_report_or_review_only_keep_the_model_answer():
 
 
 @pytest.mark.parametrize("model", ["Qwen3.6-27B", "Torcons-Pax"])
-def test_streamlit_shows_and_stores_tool_facts_when_the_model_final_is_wrong(monkeypatch, model):
+@pytest.mark.parametrize("capped", [False, True])
+def test_streamlit_shows_and_stores_tool_facts_when_the_model_final_is_wrong(monkeypatch, model, capped):
     app_test = pytest.importorskip("streamlit.testing.v1").AppTest
     monkeypatch.setitem(sys.modules, "agent", agent)
     monkeypatch.setenv("TORCONS_BASE_URL", "https://example.test/v1")
     spec = {"type": "function", "function": {"name": "entity_trend", "parameters": {}}}
+    result = TREND_RESULT.copy()
+    warning = "Rentang dipotong ke 31 hari terakhir, 2026-09-14 sampai 2026-10-14"
+    if capped:
+        result.update(start_date="2026-09-14", period_limit={"max_days": 31},
+                      must_tell_user=[warning, *TREND_RESULT["must_tell_user"]])
     monkeypatch.setattr(agent, "group_tools", lambda *_: ([spec], {"entity_trend": "fixture"}))
-    monkeypatch.setattr(agent, "routed_caller", lambda *_: lambda *_: (json.dumps(TREND_RESULT), False))
+    monkeypatch.setattr(agent, "routed_caller", lambda *_: lambda *_: (json.dumps(result), False))
 
     def fake_chat(profile):
         assert profile.label == model
@@ -119,5 +125,7 @@ def test_streamlit_shows_and_stores_tool_facts_when_the_model_final_is_wrong(mon
     visible = "\n".join(item.value for item in app.markdown)
     assert "**1.072 berita**" in visible and "**Netral**" in visible
     assert "Positif dominan" not in visible and "220 berita" not in visible
-    expected = data_answer([step("entity_trend", **TREND_RESULT)])
+    if capped:
+        assert visible.index(warning) < visible.index("**1.072 berita**")
+    expected = data_answer([step("entity_trend", **result)])
     assert app.session_state["chat"]["history"][-1]["content"] == expected

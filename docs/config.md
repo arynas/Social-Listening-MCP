@@ -51,6 +51,17 @@ Plugin options are passed unchanged. The plugin interprets any paths and reads i
 If it accepts a credential reference such as `api_key_env`, put the environment variable's name in that field.
 Keep plugin configuration under operator control. Building a plugin adapter imports and runs installed Python code.
 
+## Analysis period limit
+
+Set `max_analysis_days: 31` at the top level to cap the requested date range for the five social
+listening MCP tools. Dates are inclusive and use WIB. When a request is longer than the limit,
+the tools keep the latest days within that request, ending on the requested end date. The response
+includes a warning and a `period_limit` field with the requested and applied dates.
+
+The spike lookback and an entity trend's previous period are calculated from the applied dates
+using the usual rules. Omit `max_analysis_days` for the existing behavior. Report jobs use their
+own date rules.
+
 ## Rules
 - **No keys or tokens in the file.** A field whose name contains key, token, password or secret and has a value is refused. Put the value in the environment and supply its name in an `*_env` field supported by the model or adapter.
 - **Free, open models only** in examples (e.g. Qwen or Llama served by llama.cpp or Ollama).
