@@ -150,11 +150,16 @@ def build_server(config, *, report_jobs=None, report_snapshot=None):
         today = parse_day(config.today, "today") if config.today else datetime.now(WIB).date()
         settings = {**settings, "today": today}
         limited = capped_period(period, *args, today, limit)
+        if limited is not None:
+            args = limited["applied"]["start"], limited["applied"]["end"]
+            period = None
+        result = fn(adapter, query, *args, period=period or None, **settings, **extra)
+        if "error" in result:
+            result.setdefault("must_tell_user", []).append(result["error"])
         if limited is None:
-            return fn(adapter, query, *args, period=period or None, **settings, **extra)
+            return result
 
-        start, end = limited["applied"]["start"], limited["applied"]["end"]
-        result = fn(adapter, query, start, end, **settings, **extra)
+        start, end = args
         requested = limited["requested"]
         if config.language == "id":
             warning = (f"Rentang {requested['start']} sampai {requested['end']} dipotong ke {limit} hari "

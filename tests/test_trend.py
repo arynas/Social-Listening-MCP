@@ -81,6 +81,29 @@ def test_previous_period_outside_the_data_gives_no_change():
                for w in out["must_tell_user"] + out["data_warnings"])
 
 
+def test_previous_period_recording_gap_suppresses_comparison(monkeypatch):
+    adapter = MemoryAdapter([p for p in example() if p.date_wib.date() != d(2)])
+    monkeypatch.setattr(adapter, "days_with_posts", lambda *_: {p.date_wib.date() for p in adapter.posts})
+    out = entity_trend(adapter, "banjir", "2026-10-04", "2026-10-06", today="2026-10-10", unit="day")
+    assert out["total"] == 6 and out["change"] is None
+    assert any("2026-10-02 (WIB)" in line and "no change" in line for line in out["must_tell_user"])
+
+
+def test_trend_without_recorded_days_uses_no_data_instead_of_zero(monkeypatch):
+    adapter = MemoryAdapter([p for p in example() if p.date_wib.date() not in (d(4), d(5))])
+    monkeypatch.setattr(adapter, "days_with_posts", lambda *_: {p.date_wib.date() for p in adapter.posts})
+    out = entity_trend(adapter, "banjir", "2026-10-04", "2026-10-05", today="2026-10-10", unit="day")
+    assert out["data_available"] is False and "total" not in out
+    assert "recorded no news posts in that range" in out["must_tell_user"][0]
+
+
+def test_missing_trend_day_is_not_a_zero_bucket(monkeypatch):
+    adapter = MemoryAdapter([p for p in example() if p.date_wib.date() != d(5)])
+    monkeypatch.setattr(adapter, "days_with_posts", lambda *_: {p.date_wib.date() for p in adapter.posts})
+    out = entity_trend(adapter, "banjir", "2026-10-04", "2026-10-06", today="2026-10-10", unit="day")
+    assert out["total"] == 6 and out["trend"]["total"] == [3, None, 3] and out["change"] is None
+
+
 def test_zero_previous_posts_gives_null_percent():
     posts = [post(d(1), "lain"), post(d(2), "lain"), post(d(3), "gempa", sentiment="negative"),
              post(d(4), "gempa", sentiment="negative")]

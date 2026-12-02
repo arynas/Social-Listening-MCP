@@ -26,11 +26,13 @@ from slmcp.recap import (
     WEEKDAYS_ID,
     data_range,
     estimate_tokens,
+    missing_source_days,
     must_tell_user,
     no_data,
     relative_dates,
     resolve_period,
     samples,
+    show_missing_days,
     top,
 )
 from slmcp.schema import WIB
@@ -72,11 +74,11 @@ def whole_word(keyword):
 def score_series(counts, window, z_threshold, min_count, first=0, min_ratio=0.0, min_count_zero=None):
     """Score counts[first:] against a trailing window. Returns one dict per scored point:
     index, count, median, spread, z, baseline_points, spike (bool). Points with fewer than
-    SCORE_MIN_BASELINE earlier points are not scored."""
+    SCORE_MIN_BASELINE earlier points or a missing bucket (None) are not scored."""
     out = []
     for i in range(first, len(counts)):
         base = counts[max(0, i - window):i]
-        if len(base) < SCORE_MIN_BASELINE:
+        if len(base) < SCORE_MIN_BASELINE or counts[i] is None or None in base:
             continue
         m, spread = robust_baseline(base)
         z = (counts[i] - m) / spread
@@ -146,7 +148,7 @@ def _entry(label, slot_posts, s, negative_count=None):
 
 
 def spikes(posts, keyword, start, end, today, baseline_start=None, coverage=None, sentiment_labels=None,
-           kind="news", unit="auto", settings=None):
+           kind="news", unit="auto", settings=None, *, missing_days=()):
     """Spike report for posts already filtered by keyword, from baseline_start (or start) to end.
     Pure: no I/O, no clock. settings: dict with window_days, window_hours, z_threshold, min_count."""
     cfg = {**DEFAULTS, **(settings or {})}
@@ -167,7 +169,9 @@ def spikes(posts, keyword, start, end, today, baseline_start=None, coverage=None
 
     args = (window, cfg["z_threshold"], cfg["min_count"], first, cfg["min_ratio"],
             cfg["min_count_zero_median"])
-    scored = score_series(counts, *args)
+    missing = {day.isoformat() for day in missing_days}
+    available = [label[:10] not in missing for label in labels]
+    scored = score_series([n if known else None for n, known in zip(counts, available, strict=True)], *args)
     found = runs(scored)
     def peak_index(run):
         return max(run, key=lambda s: (s["z"], -s["index"]))["index"]
@@ -175,7 +179,8 @@ def spikes(posts, keyword, start, end, today, baseline_start=None, coverage=None
               for run in found[:MAX_SPIKES]]
     neg_found = []
     if labelled:
-        neg_found = runs(score_series(neg, *args))
+        neg_found = runs(score_series([n if known else None for n, known in zip(neg, available, strict=True)],
+                                      *args))
     negative = []
     for run in neg_found[:MAX_SPIKES]:
         entry = _event(run, labels, by_slot, neg, pick=lambda p: p.sentiment == "negative")
@@ -204,27 +209,39 @@ def spikes(posts, keyword, start, end, today, baseline_start=None, coverage=None
         out["negative_spike_count"] = len(neg_found)
         out["negative_spikes"] = negative
     if len(in_range) <= MAX_SERIES_POINTS:
-        out["counts"] = dict(zip(labels[first:], in_range, strict=True))
+        out["counts"] = {label: n if label[:10] not in missing else None
+                         for label, n in zip(labels[first:], in_range, strict=True)}
     scored_idx = {s["index"] for s in scored}
     unscored = [labels[i] for i in range(first, len(labels)) if i not in scored_idx]
     out["data_warnings"] = warnings(in_range, scored, shortest, window, unit, coverage, sentiment_labels,
-                                    kind, bool(negative), unscored)
+                                    kind, bool(negative), unscored, missing_days)
+    if missing_days and not scored:
+        out.update(spike_count=None, spike_points=None)
+        if labelled:
+            out["negative_spike_count"] = None
     out = {"must_tell_user": must_tell_user(out["data_warnings"]), **out}
     return fit(out)
 
 
 def warnings(in_range, scored, shortest, window, unit, coverage, sentiment_labels, kind, negative_shown,
-             unscored=()):
+             unscored=(), missing_days=()):
     out = []
-    if not sum(in_range):
+    if missing_days:
+        out.append(f"the source has no stored posts on {show_missing_days(missing_days)} (WIB); "
+                   "points on those days or with a gap in their baseline were not scored")
+    if not sum(in_range) and not missing_days:
         out.append("no posts found for this keyword and date range, so there are no spikes")
     if not scored:
-        out.append(f"the baseline is too short: no {unit} had at least {SCORE_MIN_BASELINE} earlier {unit}s "
-                   "of data, so nothing could be scored")
+        if missing_days:
+            out.append("no spike count is available for the requested period")
+        else:
+            out.append(f"the baseline is too short: no {unit} had at least {SCORE_MIN_BASELINE} earlier "
+                       f"{unit}s of data, so nothing could be scored")
     elif unscored:
         shown = ", ".join(unscored[:5]) + (f" and {len(unscored) - 5} more" if len(unscored) > 5 else "")
-        out.append(f"{len(unscored)} {unit}(s) could not be scored (fewer than {SCORE_MIN_BASELINE} earlier "
-                   f"{unit}s of data): {shown}")
+        reason = ("missing data or an incomplete baseline" if missing_days
+                  else f"fewer than {SCORE_MIN_BASELINE} earlier {unit}s of data")
+        out.append(f"{len(unscored)} {unit}(s) could not be scored ({reason}): {shown}")
     if scored and shortest < MIN_BASELINE:
         out.append(f"the baseline is short ({shortest} {unit}s for the earliest points, fewer than "
                    f"{MIN_BASELINE}); treat early spikes as a rough hint")
@@ -282,10 +299,13 @@ def detect_spikes(adapter, keyword, start_date=None, end_date=None, today=None, 
         match = whole_word(keyword)
         found = [p for p in adapter.search(keyword, baseline_start, end, today=today)
                  if pick(p) and match.search(" ".join(p.text.lower().split()))]
+        gaps = missing_source_days(adapter, baseline_start, end, kind)
+        if sum(day >= start for day in gaps) == (end - start).days + 1:
+            return no_data(keyword, start, end, today, coverage, word, kind, no_records=True)
     except QueryError as e:
         return {"error": str(e), "today": today.isoformat(), "today_weekday": WEEKDAYS_ID[today.weekday()]}
     out = spikes(found, keyword, start, end, today, baseline_start, coverage, sentiment_labels, kind, chosen,
-                 cfg)
+                 cfg, missing_days=gaps)
     out = {"must_tell_user": out.pop("must_tell_user"), "data_available": True, **out}
     if word:
         out["period"] = word
