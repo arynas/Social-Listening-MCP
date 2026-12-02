@@ -1,12 +1,16 @@
+import asyncio
 import json
+import sys
 from datetime import date
 from pathlib import Path
 
 import pytest
+from mcp import Client
 
 from slmcp.adapters.csv_json import FileAdapter
 from slmcp.adapters.rss import RssAdapter
 from slmcp.config import ConfigError, build_adapter, load_config, parse_config
+from slmcp.server import build_server
 
 ROOT = Path(__file__).parent.parent
 MODEL = {"endpoint": "http://localhost:8000/v1", "name": "Qwen3.6-27B"}
@@ -100,3 +104,93 @@ def test_bad_configs_are_refused_with_the_field_name(raw, match):
 def test_invalid_yaml_is_refused(tmp_path):
     with pytest.raises(ConfigError, match="not valid YAML"):
         load_config(write(tmp_path, "data_source: [unclosed\n"))
+
+
+def test_plugin_loaded_from_yaml_serves_synthetic_posts_through_mcp(tmp_path, monkeypatch):
+    (tmp_path / "test_example_adapter.py").write_text("""
+import os
+from slmcp.adapters.memory import MemoryAdapter
+from slmcp.schema import from_dict
+
+class ExampleAdapter(MemoryAdapter):
+    def __init__(self, *, text, api_key_env):
+        if not os.getenv(api_key_env):
+            raise RuntimeError("Example adapter environment is missing")
+        super().__init__([from_dict({
+            "date": "2026-11-09T08:00:00+07:00", "text": text, "source": "Example",
+            "platform": "news", "url": "https://example.test/post",
+        })])
+""")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("SLMCP_EXAMPLE_KEY", "synthetic-test-value")
+    config = load_config(write(tmp_path, """
+data_source:
+  adapter: plugin
+  module: test_example_adapter:ExampleAdapter
+  options:
+    text: Jalur sepeda baru
+    api_key_env: SLMCP_EXAMPLE_KEY
+model: {endpoint: 'http://x/v1', name: m}
+today: 2026-11-10
+"""))
+    assert "test_example_adapter" not in sys.modules
+    assert config.data_source.options["api_key_env"] == "SLMCP_EXAMPLE_KEY"
+
+    async def recap():
+        async with Client(build_server(config)) as client:
+            result = await client.call_tool("news_recap", {"keyword": "jalur sepeda", "period": "kemarin"})
+            assert not result.is_error
+            return json.loads(result.content[0].text)
+
+    result = asyncio.run(recap())
+    assert result["total"] == 1 and result["start_date"] == "2026-11-09"
+    assert result["samples"][0]["url"] == "https://example.test/post"
+
+
+@pytest.mark.parametrize(("fields", "message"), [
+    ({}, "package.module:AdapterClass"),
+    ({"module": "./adapter.py:Example"}, "package.module:AdapterClass"),
+    ({"module": "package:Example:Extra"}, "package.module:AdapterClass"),
+    ({"module": "package:Example", "options": []}, "mapping of constructor argument names"),
+    ({"module": "package:Example", "options": {1: "x"}}, "mapping of constructor argument names"),
+    ({"module": "package:Example", "path": "posts.csv"}, "use options"),
+    ({"module": "package:Example", "options": {"password": "private-value"}}, "don't put keys"),
+    ({"module": "package:Example", "options": {"nested": [{"password_env": "not-a-variable"}]}},
+     r"password_env: name an environment variable"),
+])
+def test_invalid_plugin_config_does_not_disclose_values(fields, message):
+    with pytest.raises(ConfigError, match=message) as exc:
+        parse_config({"data_source": {"adapter": "plugin", **fields}, "model": MODEL})
+    assert "private-value" not in str(exc.value) and "not-a-variable" not in str(exc.value)
+
+
+@pytest.mark.parametrize(("module", "options", "message"), [
+    ("missing_example_plugin:Example", {}, "could not load the module"),
+    ("slmcp.adapters.memory:Missing", {}, "named class was not found"),
+    ("pathlib:Path", {}, "must implement the Adapter interface"),
+    ("slmcp.adapters.base:Adapter", {}, "must implement the Adapter interface"),
+    ("slmcp.adapters.memory:MemoryAdapter", {"unknown": True}, "could not initialize the adapter"),
+])
+def test_invalid_adapter_targets_and_options_fail_at_build(module, options, message):
+    config = parse_config({"data_source": {"adapter": "plugin", "module": module, "options": options},
+                           "model": MODEL})
+    with pytest.raises(ConfigError, match=message):
+        build_adapter(config)
+
+
+def test_constructor_exception_hides_its_details(tmp_path, monkeypatch):
+    (tmp_path / "test_failing_adapter.py").write_text("""
+from slmcp.adapters.memory import MemoryAdapter
+
+class ExampleAdapter(MemoryAdapter):
+    def __init__(self):
+        raise ValueError("private-value")
+""")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    config = parse_config({
+        "data_source": {"adapter": "plugin", "module": "test_failing_adapter:ExampleAdapter"},
+        "model": MODEL,
+    })
+    with pytest.raises(ConfigError, match="could not initialize the adapter") as exc:
+        build_adapter(config)
+    assert "private-value" not in str(exc.value) and exc.value.__suppress_context__

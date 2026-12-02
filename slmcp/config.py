@@ -4,15 +4,21 @@ Keys and tokens never go in the file: the model section names an environment var
 and the key is read from there. A config with a key-like field that has a value is refused.
 """
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import date
+from importlib import import_module
+from inspect import isabstract
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
-ADAPTERS = ("csv", "jsonl", "rss")
+from slmcp.adapters.base import Adapter
+
+ADAPTERS = ("csv", "jsonl", "rss", "plugin")
 SECRET_WORDS = ("key", "token", "password", "secret")
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 class ConfigError(ValueError):
@@ -28,6 +34,8 @@ class DataSource:
     defaults: dict = field(default_factory=dict)
     assume_tz: str | None = None
     sentiment_labels: str | None = None  # "model" or "human": who labelled the sentiment, if anyone
+    module: str | None = None  # installed plugin module and class, e.g. example.adapter:ExampleAdapter
+    options: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -146,6 +154,35 @@ def _trend(raw):
     return Trend(story_similarity=float(value))
 
 
+def _check_plugin_env_names(value, path):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            field_path = f"{path}.{key}"
+            if str(key).lower().endswith("_env") and item is not None:
+                if not isinstance(item, str) or not ENV_NAME.fullmatch(item):
+                    raise ConfigError(f"{field_path}: name an environment variable")
+            _check_plugin_env_names(item, field_path)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _check_plugin_env_names(item, f"{path}[{index}]")
+
+
+def _plugin_config(raw):
+    target = raw.get("module")
+    module, _, class_name = target.partition(":") if isinstance(target, str) else ("", "", "")
+    if not class_name.isidentifier() or not all(part.isidentifier() for part in module.split(".")):
+        raise ConfigError("data_source.module: use the form package.module:AdapterClass")
+    options = raw.get("options")
+    if options is None:
+        options = {}
+    if not isinstance(options, dict) or not all(isinstance(k, str) and k.isidentifier() for k in options):
+        raise ConfigError("data_source.options: give a mapping of constructor argument names")
+    if set(raw) & {"path", "paths", "url", "urls", "columns", "defaults", "assume_tz"}:
+        raise ConfigError("data_source: use options for plugin constructor arguments")
+    _check_plugin_env_names(options, "data_source.options")
+    return target, dict(options)
+
+
 def parse_config(raw, base_dir="."):
     """A dict (from YAML) -> Config, or ConfigError. Relative paths are resolved against base_dir."""
     if not isinstance(raw, dict):
@@ -153,7 +190,7 @@ def parse_config(raw, base_dir="."):
     secrets = list(_find_secrets(raw))
     if secrets:
         raise ConfigError(f"{', '.join(secrets)}: don't put keys or tokens in the config; set "
-                          "model.api_key_env to the name of an environment variable instead")
+                          "an *_env field to the name of an environment variable instead")
     ds, model = raw.get("data_source"), raw.get("model")
     if not isinstance(ds, dict):
         raise ConfigError("data_source: missing; give at least adapter and path")
@@ -162,6 +199,7 @@ def parse_config(raw, base_dir="."):
     adapter = str(ds.get("adapter", "")).lower()
     if adapter not in ADAPTERS:
         raise ConfigError(f"data_source.adapter: {ds.get('adapter')!r} is not one of {', '.join(ADAPTERS)}")
+    module, options = _plugin_config(ds) if adapter == "plugin" else (None, {})
     base = Path(base_dir)
     paths = tuple(str(p if Path(p).is_absolute() else base / p)
                   for p in _as_list(ds.get("path", ds.get("paths")), "data_source.path"))
@@ -197,7 +235,7 @@ def parse_config(raw, base_dir="."):
     return Config(
         data_source=DataSource(adapter=adapter, paths=paths, urls=urls, columns=dict(ds.get("columns") or {}),
                                defaults=dict(ds.get("defaults") or {}), assume_tz=assume_tz,
-                               sentiment_labels=labels),
+                               sentiment_labels=labels, module=module, options=options),
         model=Model(endpoint=endpoint, name=name.strip(), api_key_env=model.get("api_key_env") or None),
         language=str(raw.get("language", "id")),
         timezone=_zone(raw.get("timezone", "Asia/Jakarta"), "timezone"),
@@ -216,9 +254,32 @@ def load_config(path):
     return parse_config(raw, base_dir=path.parent)
 
 
+def _build_plugin(target, options):
+    module_name, _, class_name = target.partition(":")
+    try:
+        cls = getattr(import_module(module_name), class_name, None)
+    except Exception:
+        raise ConfigError(
+            "data_source.module: could not load the module; check installation and dependencies"
+        ) from None
+    if cls is None:
+        raise ConfigError("data_source.module: the named class was not found")
+    if not isinstance(cls, type) or not issubclass(cls, Adapter) or isabstract(cls):
+        raise ConfigError("data_source.module: the class must implement the Adapter interface")
+    try:
+        return cls(**options)
+    except Exception:
+        # A plugin may include connection settings or secret values in its own exception.
+        raise ConfigError(
+            "data_source.options: could not initialize the adapter; check its options and environment"
+        ) from None
+
+
 def build_adapter(config):
     """The adapter that the config's data_source names."""
     ds = config.data_source
+    if ds.adapter == "plugin":
+        return _build_plugin(ds.module, ds.options)
     if ds.adapter in ("csv", "jsonl"):
         from slmcp.adapters.csv_json import FileAdapter
         files = [FileAdapter(p, columns=ds.columns, defaults=ds.defaults,

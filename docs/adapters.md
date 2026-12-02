@@ -22,3 +22,6 @@ The base class `Adapter` (in `slmcp/adapters/base.py`) checks the request and so
 5. Add `tests/test_<name>.py` with a class that inherits `AdapterContract` (from `tests/adapter_contract.py`) and implements `make(posts)`: load exactly the given posts into your source (e.g. write them to a temp file in your format). If the contract tests pass, the adapter works with every tool.
 
 See `slmcp/adapters/memory.py` for the smallest example.
+
+An adapter can also live in a separate installed Python package. Use the same base class and contract tests,
+then [select the adapter class in YAML](config.md#installed-adapter-plugins).
