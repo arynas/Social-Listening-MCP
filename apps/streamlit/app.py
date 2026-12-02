@@ -21,6 +21,7 @@ from agent import (
     run_turn,
 )
 from answers import data_answer
+from sources import SourceConfigError, load_sources, unlock_sources, visible_sources
 from theme import ThemeError, header_html, load_theme, welcome_html
 
 SHORTCUTS = {
@@ -46,11 +47,22 @@ if THEME["css"]:
 if THEME_ERROR:
     st.warning(f"Theme not loaded: {THEME_ERROR}")
 settings = load_settings()
-URLS = {"data": settings.mcp_url, "review": settings.review_mcp_url}
-chat_state = st.session_state.setdefault("chat", {"history": [], "turns": []})
-downloads = st.session_state.setdefault("downloads", {})
+source_config = os.environ.get("SLMCP_SOURCES_CONFIG")
+try:
+    sources = load_sources(settings.mcp_url, source_config)
+except SourceConfigError as error:
+    sources = load_sources(settings.mcp_url)
+    source_config = None
+    st.error(str(error))
 for label in TOOL_GROUPS:
     st.session_state.setdefault(f"tool:{label}", False)
+
+
+def clear_chat():
+    st.session_state["chat"] = {"history": [], "turns": []}
+    st.session_state["downloads"] = {}
+    st.session_state.pop("pending", None)
+
 
 with st.sidebar:
     st.header("Pengaturan")
@@ -59,21 +71,50 @@ with st.sidebar:
     st.caption(f"Model ID: `{profile.model}` · temperature 0"
                + (" · thinking off" if profile.thinking_off else ""))
     if st.button("Chat baru", use_container_width=True):
-        st.session_state["chat"] = {"history": [], "turns": []}
+        clear_chat()
+        st.session_state.pop("source_grants", None)
+        st.session_state.pop("source_choice", None)
+        st.session_state.pop("active_source", None)
         st.rerun()
+    grants = st.session_state.get("source_grants", ())
+    choices = visible_sources(sources, grants)
+    source = choices["default"]
+    if source_config:
+        if len(choices) < len(sources):
+            with st.form("source_unlock", clear_on_submit=True):
+                code = st.text_input("Kode akses sumber data", type="password")
+                if st.form_submit_button("Buka akses"):
+                    if matches := unlock_sources(sources, code):
+                        st.session_state["source_grants"] = (*grants, *matches)
+                        st.rerun()
+                    st.error("Kode akses tidak valid.")
+        if st.session_state.get("source_choice") not in choices:
+            st.session_state.pop("source_choice", None)
+        key = st.selectbox("Sumber data", list(choices), format_func=lambda key: choices[key].label,
+                           key="source_choice")
+        source = choices[key]
     st.divider()
-    st.caption(f"Data dan laporan: `{settings.mcp_url}`  \nFinal review: `{settings.review_mcp_url}`")
+    if source.access_code_env is None:
+        st.caption(f"Data dan laporan: `{settings.mcp_url}`  \nFinal review: `{settings.review_mcp_url}`")
     st.caption("Angka dihitung oleh tool di server, bukan oleh model. Setiap panggilan tool ditampilkan "
                "dengan argumen dan data mentahnya di samping jawaban.")
 
+if st.session_state.get("active_source", "default") != source.key:
+    clear_chat()
+st.session_state["active_source"] = source.key
+chat_state = st.session_state.setdefault("chat", {"history": [], "turns": []})
+downloads = st.session_state.setdefault("downloads", {})
+groups_for_source = TOOL_GROUPS if source.access_code_env is None else ("Social Listening",)
+source_today = source.reference_date() if source_config else None
+
 
 @st.cache_data(ttl=60, show_spinner=False)
-def specs_for(groups):
-    return group_tools(groups, URLS)
+def specs_for(groups, data_url, review_url):
+    return group_tools(groups, {"data": data_url, "review": review_url})
 
 
 def active_groups():
-    return tuple(label for label in TOOL_GROUPS if st.session_state[f"tool:{label}"])
+    return tuple(label for label in groups_for_source if st.session_state[f"tool:{label}"])
 
 
 def fetch(url):
@@ -152,7 +193,9 @@ def show_turn(index, turn):
 
 
 def check_status(report_id):
-    _, route = specs_for(("Krakatau reports",))
+    if "Krakatau reports" not in groups_for_source:
+        return
+    _, route = specs_for(("Krakatau reports",), source.mcp_url, settings.review_mcp_url)
     try:
         text, _ = routed_caller(route)("report_status", {"report_id": report_id})
     except AgentError as error:
@@ -174,9 +217,9 @@ def ask(question):
         st.markdown(question)
     with st.chat_message("assistant"), st.spinner("Model sedang bekerja…"):
         try:
-            tools, route = specs_for(groups) if groups else ([], {})
+            tools, route = specs_for(groups, source.mcp_url, settings.review_mcp_url) if groups else ([], {})
             new, steps, answer = run_turn(chat_state["history"], question, openai_chat(profile),
-                                          routed_caller(route), tools)
+                                          routed_caller(route), tools, source_today=source_today)
         except AgentError as error:
             st.error(str(error))
             return
@@ -191,21 +234,27 @@ def ask(question):
 
 
 st.markdown(header_html(THEME), unsafe_allow_html=True)
-bar = st.columns(4, vertical_alignment="center")
+if source_config:
+    st.caption(f"Sumber data · {source.label} · tanggal acuan {source_today} WIB")
+shortcuts = [label for label, (group, _) in SHORTCUTS.items() if group in groups_for_source]
+bar = st.columns(1 + len(shortcuts), vertical_alignment="center")
 with bar[0].popover("➕ Tools", use_container_width=True):
     st.caption("Nyalakan tool untuk chat ini")
-    for label, (_, names) in TOOL_GROUPS.items():
+    for label in groups_for_source:
+        _, names = TOOL_GROUPS[label]
         st.toggle(label, key=f"tool:{label}", help=", ".join(names))
 
 
 def shortcut(label):
     """Switch on the shortcut's tool group and queue its question (runs before the next rerun)."""
     group, question = SHORTCUTS[label]
+    if label == "Tanya data" and source.access_code_env is not None:
+        question = "Berapa jumlah berita tentang banjir minggu lalu, dan bagaimana sentimennya?"
     st.session_state[f"tool:{group}"] = True
     st.session_state["pending"] = question
 
 
-for column, label in zip(bar[1:4], SHORTCUTS, strict=False):
+for column, label in zip(bar[1:], shortcuts, strict=True):
     column.button(label, use_container_width=True, on_click=shortcut, args=(label,))
 pending = st.session_state.pop("pending", None)
 on = active_groups()
