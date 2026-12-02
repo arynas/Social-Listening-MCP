@@ -80,6 +80,10 @@ class Adapter(ABC):
         keyword, start, end = check_query(keyword, start, end, today, self.max_days)
         return sorted(self._search(keyword, start, end), key=lambda p: p.date)
 
+    def days_with_posts(self, start: date, end: date, source: str) -> set[date] | None:
+        """Recorded WIB days inclusive, for news or social regardless of keyword. None means unknown."""
+        return None
+
     @abstractmethod
     def _search(self, keyword, start, end):
         """Return the matching posts (see the module docstring). The arguments are already checked;

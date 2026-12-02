@@ -1,6 +1,6 @@
 # Adapters
 
-An adapter connects one data source (a CSV file, an RSS feed, a database) to the shared post schema (`docs/schema.md`). Tools only call `adapter.search(keyword, start, end)` and get back a list of `Post`.
+An adapter connects one data source (a CSV file, an RSS feed, a database) to the shared post schema (`docs/schema.md`). Tools use `adapter.search(keyword, start, end)` to get a list of `Post`.
 
 ## The contract
 - `keyword`: a case-insensitive **phrase** match on the post `text`. `jalur sepeda` matches "Jalur Sepeda baru" but not "sepeda di jalur". Extra spaces are ignored. Empty keywords are refused.
@@ -13,6 +13,12 @@ Two helpers in `slmcp/adapters/base.py` make this easy:
 - `utc_window(start, end)`: the WIB days as a UTC window `[from, to)`, for adapters that query a database.
 
 The base class `Adapter` (in `slmcp/adapters/base.py`) checks the request and sorts the result, so an adapter only has to find the matching posts.
+
+An adapter can also implement `days_with_posts(start, end, source)` for spike and trend comparisons.
+Return the set of inclusive WIB dates with stored posts for `news` or `social`, regardless of the search
+keyword. An empty set means the interval has no recorded days. The default `None` leaves the existing
+comparison rules in place. The tools skip spike windows with confirmed gaps and withhold trend changes
+when either period has confirmed gaps. A recorded day shows that some posts exist for that source.
 
 ## Write a new adapter in 5 steps
 1. Create `slmcp/adapters/<name>.py` with a class that inherits `Adapter`.

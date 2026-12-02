@@ -22,11 +22,13 @@ from slmcp.recap import (
     data_range,
     estimate_tokens,
     human_range,
+    missing_source_days,
     must_tell_user,
     no_data,
     percentages,
     relative_dates,
     resolve_period,
+    show_missing_days,
 )
 from slmcp.schema import WIB
 from slmcp.spikes import choose_unit, slot_of, slots
@@ -93,7 +95,8 @@ def share(counts, key="negative"):
 
 
 def trend_report(posts, keyword, start, end, today, previous=None, previous_note=None, coverage=None,
-                 sentiment_labels=None, kind="news", unit="auto", settings=None, max_tokens=MAX_TOKENS):
+                 sentiment_labels=None, kind="news", unit="auto", settings=None, max_tokens=MAX_TOKENS,
+                 *, missing_days=()):
     """The report for posts already filtered by keyword and range. previous: (start, end, posts) of the
     period just before, or None with previous_note saying why. Pure: no I/O, no clock."""
     cfg = {**DEFAULTS, **(settings or {})}
@@ -136,6 +139,12 @@ def trend_report(posts, keyword, start, end, today, previous=None, previous_note
     ranking, stories = top_posts(posts, TOP_STORIES, cfg["story_similarity"])
     out["top_stories_ranked_by"] = ranking
     out["top_stories"] = stories
+    if missing_days:
+        missing = {day.isoformat() for day in missing_days}
+        for i, label in enumerate(labels):
+            if label[:10] in missing:
+                for values in series.values():
+                    values[i] = None
     out["trend"] = {"unit": unit, "labels": labels, **series}
     out["data_warnings"] = warnings(total, previous, previous_note, counts, sentiment_labels, kind,
                                     ranking, bool(stories))
@@ -223,6 +232,12 @@ def entity_trend(adapter, keyword, start_date=None, end_date=None, today=None, s
         else:
             coverage = None
         found = [p for p in adapter.search(keyword, start, end, today=today) if pick(p)]
+        gaps = missing_source_days(adapter, p_start, end, kind)
+        if sum(day >= start for day in gaps) == days:
+            return no_data(keyword, start, end, today, coverage, word, kind, no_records=True)
+        if gaps:
+            previous_note = (f"the comparison has no stored posts on {show_missing_days(gaps)} (WIB); "
+                             "the total covers the recorded posts and no change is given")
         previous = None
         if not previous_note:
             previous = (p_start, p_end, [p for p in adapter.search(keyword, p_start, p_end, today=today)
@@ -230,7 +245,7 @@ def entity_trend(adapter, keyword, start_date=None, end_date=None, today=None, s
     except QueryError as e:
         return {"error": str(e), "today": today.isoformat(), "today_weekday": WEEKDAYS_ID[today.weekday()]}
     out = trend_report(found, keyword, start, end, today, previous, previous_note, coverage, sentiment_labels,
-                       kind, unit, settings, max_tokens=max_tokens)
+                       kind, unit, settings, max_tokens=max_tokens, missing_days=gaps)
     out = {"must_tell_user": out.pop("must_tell_user"), "data_available": True, **out}
     if word:
         out["period"] = word

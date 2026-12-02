@@ -102,6 +102,30 @@ def test_back_to_back_spike_days_become_one_event():
     assert out["spike_count"] == 2 and out["spike_points"] == 4
 
 
+def test_spike_skips_windows_with_a_recording_gap_and_recovers_afterward(monkeypatch):
+    start = date(2026, 9, 1)
+    counts = [5, 5, 5, 0, 5, 5, 5, 40, 5, 5, 5, 5, 5, 45, 5, 5, 5]
+    adapter = MemoryAdapter(daily(start, counts, sentiment="negative"))
+    gap = date(2026, 9, 4)
+    monkeypatch.setattr(adapter, "days_with_posts", lambda a, b, _: {
+        p.date_wib.date() for p in adapter.posts if a <= p.date_wib.date() <= b
+    })
+    out = detect_spikes(adapter, "banjir", "2026-09-08", "2026-09-17", today="2026-10-01", unit="day")
+    assert [event["peak"] for event in out["spikes"]] == ["2026-09-14"]
+    assert [event["peak"] for event in out["negative_spikes"]] == ["2026-09-14"]
+    assert out["unscored_points"] == 4
+    assert any(gap.isoformat() in line and "gap in their baseline" in line for line in out["must_tell_user"])
+
+
+def test_spike_with_no_scorable_window_holds_the_spike_count(monkeypatch):
+    start = date(2026, 9, 1)
+    adapter = MemoryAdapter(daily(start, [5, 5, 5, 5, 5, 5, 0, 40], sentiment="negative"))
+    monkeypatch.setattr(adapter, "days_with_posts", lambda *_: {p.date_wib.date() for p in adapter.posts})
+    out = detect_spikes(adapter, "banjir", "2026-09-08", "2026-09-08", today="2026-10-01", unit="day")
+    assert out["total"] == 40 and out["spike_count"] is None and out["negative_spike_count"] is None
+    assert any("No spike count is available" in line for line in out["must_tell_user"])
+
+
 def test_keyword_matches_whole_words_only():
     m = whole_word("ott")
     assert m.search("ott kpk tangkap pejabat") and m.search("hasil ott, kpk")

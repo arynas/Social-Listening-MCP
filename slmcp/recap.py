@@ -101,12 +101,14 @@ def human_range(a, b):
     return f"{d(a, a.year != b.year)} – {d(b)}"
 
 
-def no_data(keyword, start, end, today, coverage, period, kind):
+def no_data(keyword, start, end, today, coverage, period, kind, *, no_records=False):
     """The result for a period that is not (fully) inside the data: no numbers, no other dates to try."""
     asked = human_range(start, end)
-    if coverage is None:
+    if no_records or coverage is None:
         what = "social media posts" if kind == "social" else "news posts"
-        line = f"There is no data for {asked}: this data source has no {what}."
+        detail = (f"the source recorded no {what} in that range" if no_records
+                  else f"this data source has no {what}")
+        line = f"There is no data for {asked}: {detail}."
         missing = [[start.isoformat(), end.isoformat()]]
     else:
         first, last = coverage
@@ -211,6 +213,20 @@ def data_range(all_posts):
         return None
     days = [p.date_wib.date() for p in all_posts]
     return min(days), max(days)
+
+
+def missing_source_days(adapter, start, end, kind):
+    """Dates with no stored posts in the requested source, when the adapter can verify them."""
+    recorded = adapter.days_with_posts(start, end, kind)
+    if recorded is None:
+        return ()
+    days = (start + timedelta(days=i) for i in range((end - start).days + 1))
+    return tuple(day for day in days if day not in recorded)
+
+
+def show_missing_days(days):
+    shown = ", ".join(day.isoformat() for day in days[:5])
+    return shown + (f" and {len(days) - 5} more" if len(days) > 5 else "")
 
 
 def warnings(posts, start, end, today, coverage, sentiment_labels, kind):

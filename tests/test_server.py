@@ -223,7 +223,11 @@ def test_analysis_limit_still_warns_if_the_limited_query_fails(recording_adapter
                                            "end_date": "2026-10-15"})
     assert "exceeds the row cap" in result["error"] and "total" not in result
     answer = data_answer([{"name": "news_recap", "result": result}])
-    assert "dipotong ke 31 hari" in answer and "belum tersedia" in answer
+    assert "dipotong ke 31 hari" in answer and "Use a shorter period" in answer and "belum tersedia" in answer
+    _, exact = call(server, "news_recap", {"keyword": "banjir", "start_date": "2026-10-01",
+                                          "end_date": "2026-10-15"})
+    assert "period_limit" not in exact and "total" not in exact
+    assert "Use a shorter period" in data_answer([{"name": "news_recap", "result": exact}])
 
 
 def test_check_keyword():
