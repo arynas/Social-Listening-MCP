@@ -20,6 +20,7 @@ from agent import (
     routed_caller,
     run_turn,
 )
+from answers import data_answer
 from theme import ThemeError, header_html, load_theme, welcome_html
 
 SHORTCUTS = {
@@ -179,6 +180,9 @@ def ask(question):
         except AgentError as error:
             st.error(str(error))
             return
+    if grounded := data_answer(steps):
+        answer = grounded
+        new[-1]["content"] = grounded
     chat_state["history"].extend(new)
     chat_state["turns"].append({"question": question, "steps": steps, "answer": answer,
                                 "groups": list(groups), "seconds": time.monotonic() - started,
