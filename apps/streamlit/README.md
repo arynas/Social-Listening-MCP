@@ -40,6 +40,7 @@ Open http://127.0.0.1:8501. Keep `--server.address 127.0.0.1`: the page has no l
 |---|---|---|
 | `SLMCP_MCP_URL` | `http://127.0.0.1:8769/mcp` | Data and report tools |
 | `SLMCP_REVIEW_MCP_URL` | `http://127.0.0.1:8771/mcp` | Final review service |
+| `SLMCP_SOURCES_CONFIG` | (none) | Path to the optional data source picker YAML |
 | `SLMCP_QWEN_BASE_URL` | `http://127.0.0.1:8000/v1` | Default model endpoint |
 | `SLMCP_QWEN_MODEL` | `Qwen3.6-27B-Q4_K_M.gguf` | Default model ID |
 | `SLMCP_QWEN_KEY_ENV` | (none) | Name of the variable that holds the endpoint key, if it needs one |
@@ -50,6 +51,30 @@ Open http://127.0.0.1:8501. Keep `--server.address 127.0.0.1`: the page has no l
 The app reads keys from the environment by name and never shows or stores them. Keep key files such as
 `.env.torcons` out of git (`.env.*` is ignored). Requests use temperature 0. The default model gets
 `chat_template_kwargs.enable_thinking = false` so answers are not hidden in reasoning blocks.
+
+## Data source picker (optional)
+
+Set `SLMCP_SOURCES_CONFIG` to an operator-managed YAML file. The `default` entry uses
+`SLMCP_MCP_URL` and has access to the configured report and final review services. Give each
+additional source its own loopback MCP URL and set the named access-code variable in the Streamlit
+process environment. Keep the code out of YAML.
+
+```yaml
+default:
+  label: Public snapshot
+  today: 2026-10-15
+example_live:
+  label: Example live
+  mcp_url: http://127.0.0.1:8779/mcp
+  access_code_env: EXAMPLE_SOURCE_ACCESS_CODE
+  today: null
+```
+
+Match each `today` value to the date used by its backend. An empty value uses the current date in
+Asia/Jakarta. Additional sources appear after a valid code and expose Social Listening tools. A new
+chat or tab requires the code again. Switching sources clears the conversation and any download
+buttons. The app sends tool results to the selected model, so configure model endpoints approved for
+all data sources enabled in that deployment. Keep the app and MCP services on loopback.
 
 ## Theme (optional)
 

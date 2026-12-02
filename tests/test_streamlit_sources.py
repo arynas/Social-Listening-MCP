@@ -1,0 +1,137 @@
+"""Check source configuration and chat-scoped data source isolation."""
+
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+import yaml
+
+from apps.streamlit import agent
+from apps.streamlit.sources import SourceConfigError, load_sources, unlock_sources, visible_sources
+from slmcp.schema import WIB
+
+PUBLIC = "http://127.0.0.1:8870/mcp"
+PRIVATE = "http://127.0.0.1:8871/mcp"
+
+
+def config(tmp_path, **extra):
+    path = tmp_path / "sources.yaml"
+    path.write_text(yaml.safe_dump({
+        "default": {"label": "Public snapshot", "today": "2026-10-15"},
+        "live": {"label": "Example live", "mcp_url": PRIVATE, "access_code_env": "TEST_SOURCE_CODE", **extra},
+    }))
+    return path
+
+
+def test_access_code_grants_only_the_matching_source(tmp_path, monkeypatch):
+    sources = load_sources(PUBLIC, config(tmp_path))
+    monkeypatch.delenv("TEST_SOURCE_CODE", raising=False)
+    assert not unlock_sources(sources, "dummy")
+    assert list(visible_sources(sources, ["live"])) == ["default"]
+    monkeypatch.setenv("TEST_SOURCE_CODE", "dummy")
+    assert not unlock_sources(sources, "wrong")
+    assert list(visible_sources(sources, ())) == ["default"]
+    assert unlock_sources(sources, "dummy") == ["live"]
+    allowed = visible_sources(sources, ["live"])
+    assert allowed["default"].reference_date() == "2026-10-15"
+    assert allowed["live"].reference_date() == datetime.now(WIB).date().isoformat()
+
+
+@pytest.mark.parametrize(("extra", "message"), [
+    ({"today": "tomorrow"}, "Set today"),
+    ({"access_code_env": None}, "environment variable"),
+    ({"access_code": "dummy"}, "unsupported fields"),
+    ({"label": "Public snapshot"}, "distinct label"),
+    ({"mcp_url": PUBLIC}, "separate MCP URLs"),
+    ({"mcp_url": "https://user:dummy@example.test/mcp"}, "Set a plain HTTP"),
+])
+def test_invalid_source_settings_fail_without_echoing_details(tmp_path, extra, message):
+    with pytest.raises(SourceConfigError, match=message) as exc:
+        load_sources(PUBLIC, config(tmp_path, **extra))
+    assert "dummy" not in str(exc.value)
+
+
+def test_picker_isolates_tool_route_and_history_and_relocks_on_new_chat(tmp_path, monkeypatch):
+    app_test = pytest.importorskip("streamlit.testing.v1").AppTest
+    monkeypatch.setitem(sys.modules, "agent", agent)
+    monkeypatch.setenv("SLMCP_SOURCES_CONFIG", str(config(tmp_path)))
+    monkeypatch.setenv("SLMCP_MCP_URL", PUBLIC)
+    monkeypatch.setenv("TEST_SOURCE_CODE", "dummy-test-code")
+    spec = {"type": "function", "function": {"name": "news_recap", "parameters": {}}}
+    route_reads = []
+    calls = []
+    system_prompts = []
+
+    def tools(groups, urls):
+        assert groups == ("Social Listening",)
+        route_reads.append(urls["data"])
+        return [spec], {"news_recap": urls["data"]}
+
+    def tool_call(route):
+        def call(name, arguments):
+            url = route[name]
+            calls.append(url)
+            return json.dumps({"data_available": True, "total": 3 if url == PUBLIC else 9}), False
+        return call
+
+    def fake_chat(_profile):
+        def reply(messages, _tools):
+            system_prompts.append(messages[0]["content"])
+            if messages[-1]["role"] == "tool":
+                return {"content": "Done"}
+            return {"tool_calls": [{"id": "recap", "function": {"name": "news_recap", "arguments": "{}"}}]}
+        return reply
+
+    monkeypatch.setattr(agent, "group_tools", tools)
+    monkeypatch.setattr(agent, "routed_caller", tool_call)
+    monkeypatch.setattr(agent, "openai_chat", fake_chat)
+    path = Path(__file__).resolve().parents[1] / "apps/streamlit/app.py"
+    app = app_test.from_file(str(path)).run()
+
+    def selector():
+        return app.selectbox(key="source_choice")
+
+    def unlock(code):
+        app.text_input[0].set_value(code)
+        next(b for b in app.button if b.label == "Buka akses").click().run()
+
+    def ask():
+        app.session_state["tool:Social Listening"] = True
+        app.chat_input[0].set_value("Berapa jumlah berita?").run()
+        assert not app.exception
+
+    assert selector().options == ["Public snapshot"]
+    unlock("wrong")
+    assert [error.value for error in app.error] == ["Kode akses tidak valid."]
+    assert selector().options == ["Public snapshot"]
+    ask()
+    assert calls == [PUBLIC]
+    assert "2026-10-15" in system_prompts[-1]
+    assert PRIVATE not in route_reads
+
+    unlock("dummy-test-code")
+    assert selector().options == ["Public snapshot", "Example live"]
+    selector().select("live").run()
+    assert not app.session_state["chat"]["turns"]
+    assert all(b.label not in {"Laporan", "Status final review"} for b in app.button)
+    app.session_state["tool:Krakatau reports"] = True
+    ask()
+    assert calls == [PUBLIC, PRIVATE]
+    assert datetime.now(WIB).date().isoformat() in system_prompts[-1]
+    assert "**9 berita**" in app.session_state["chat"]["turns"][-1]["answer"]
+
+    selector().select("default").run()
+    assert app.session_state["chat"] == {"history": [], "turns": []}
+    assert selector().options == ["Public snapshot", "Example live"]
+
+    next(b for b in app.button if b.label == "Chat baru").click().run()
+    assert selector().options == ["Public snapshot"]
+    assert app.session_state["chat"] == {"history": [], "turns": []}
+    app.session_state["tool:Krakatau reports"] = False
+    ask()
+    assert calls == [PUBLIC, PRIVATE, PUBLIC]
+
+    fresh = app_test.from_file(str(path)).run()
+    assert fresh.selectbox(key="source_choice").options == ["Public snapshot"]

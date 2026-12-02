@@ -217,7 +217,7 @@ def parse_json(text):
         return None
 
 
-def run_turn(history, question, chat, call_tool, tools, *, max_steps=MAX_STEPS):
+def run_turn(history, question, chat, call_tool, tools, *, max_steps=MAX_STEPS, source_today=None):
     """Ask one question. Returns (new messages for the history, tool steps, answer text).
 
     history holds earlier user/assistant/tool messages; the system prompt is added here.
@@ -226,6 +226,8 @@ def run_turn(history, question, chat, call_tool, tools, *, max_steps=MAX_STEPS):
     """
     allowed = {spec["function"]["name"] for spec in tools}
     system = SYSTEM_PROMPT if tools else CHAT_PROMPT
+    if source_today is not None:
+        system += f" The selected data source uses {source_today} as today in Asia/Jakarta."
     new = [{"role": "user", "content": question}]
     steps = []
     for _ in range(max_steps):
