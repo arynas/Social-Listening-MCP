@@ -105,6 +105,11 @@ in `--report-python`. The private job freezes the selected news rows, comparison
 credit before approval. The renderer works from those saved inputs. Give the service a private report
 directory and protect it with the account's filesystem permissions.
 
+For social data on a protected source, ask for a social media report. The tool selects
+`template="social-pilot"`. The outline freezes daily counts, sentiment and engagement by platform.
+Only aggregates and the source credit appear in the deck. If the request period lacks verified coverage,
+the report contains a coverage notice. Use the same approval, downloads and final review controls.
+
 ## Theme (optional)
 
 Set `SLMCP_THEME_DIR` to a folder with `theme.json` (texts: page title, title, accent word, subtitle,
