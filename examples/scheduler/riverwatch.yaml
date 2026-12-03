@@ -1,0 +1,8 @@
+data_source:
+  adapter: csv
+  path: riverwatch.csv
+  sentiment_labels: human
+
+model:
+  endpoint: http://127.0.0.1:8000/v1
+  name: local-model

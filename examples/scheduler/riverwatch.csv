@@ -1,0 +1,56 @@
+date,text,source,platform,url,engagement,sentiment
+2026-09-01T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-01/daily,1,neutral
+2026-09-02T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-02/daily,1,neutral
+2026-09-03T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-03/daily,1,neutral
+2026-09-04T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-04/daily,1,neutral
+2026-09-05T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-05/daily,1,neutral
+2026-09-06T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-06/daily,1,neutral
+2026-09-07T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-07/daily,1,neutral
+2026-09-08T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-08/daily,1,neutral
+2026-09-09T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-09/daily,1,neutral
+2026-09-10T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-10/daily,1,neutral
+2026-09-11T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-11/daily,1,neutral
+2026-09-12T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-12/daily,1,neutral
+2026-09-12T13:00:00+07:00,Krakatau padat di area pengamatan 1,Riverwatch,facebook,https://example.org/riverwatch/2026-09-12/1,2,negative
+2026-09-12T13:01:00+07:00,Krakatau padat di area pengamatan 2,Riverwatch,facebook,https://example.org/riverwatch/2026-09-12/2,2,negative
+2026-09-12T13:02:00+07:00,Krakatau padat di area pengamatan 3,Riverwatch,facebook,https://example.org/riverwatch/2026-09-12/3,2,negative
+2026-09-12T13:03:00+07:00,Krakatau padat di area pengamatan 4,Riverwatch,facebook,https://example.org/riverwatch/2026-09-12/4,2,negative
+2026-09-12T13:04:00+07:00,Krakatau padat di area pengamatan 5,Riverwatch,facebook,https://example.org/riverwatch/2026-09-12/5,2,negative
+2026-09-12T13:05:00+07:00,Krakatau padat di area pengamatan 6,Riverwatch,facebook,https://example.org/riverwatch/2026-09-12/6,2,negative
+2026-09-12T13:06:00+07:00,Krakatau padat di area pengamatan 7,Riverwatch,facebook,https://example.org/riverwatch/2026-09-12/7,2,negative
+2026-09-12T13:07:00+07:00,Krakatau padat di area pengamatan 8,Riverwatch,facebook,https://example.org/riverwatch/2026-09-12/8,2,negative
+2026-09-12T13:08:00+07:00,Krakatau padat di area pengamatan 9,Riverwatch,facebook,https://example.org/riverwatch/2026-09-12/9,2,negative
+2026-09-12T13:09:00+07:00,Krakatau padat di area pengamatan 10,Riverwatch,facebook,https://example.org/riverwatch/2026-09-12/10,2,negative
+2026-09-12T13:10:00+07:00,Krakatau padat di area pengamatan 11,Riverwatch,facebook,https://example.org/riverwatch/2026-09-12/11,2,negative
+2026-09-12T13:11:00+07:00,Krakatau padat di area pengamatan 12,Riverwatch,facebook,https://example.org/riverwatch/2026-09-12/12,2,negative
+2026-09-13T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-13/daily,1,neutral
+2026-09-14T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-14/daily,1,neutral
+2026-09-15T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-15/daily,1,neutral
+2026-09-16T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-16/daily,1,neutral
+2026-09-17T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-17/daily,1,neutral
+2026-09-18T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-18/daily,1,neutral
+2026-09-19T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-19/daily,1,neutral
+2026-09-20T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-20/daily,1,neutral
+2026-09-21T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-21/daily,1,neutral
+2026-09-22T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-22/daily,1,neutral
+2026-09-23T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-23/daily,1,neutral
+2026-09-24T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-24/daily,1,neutral
+2026-09-25T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-25/daily,1,neutral
+2026-09-26T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-26/daily,1,neutral
+2026-09-27T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-27/daily,1,neutral
+2026-09-28T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-28/daily,1,neutral
+2026-09-29T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-29/daily,1,neutral
+2026-09-30T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-09-30/daily,1,neutral
+2026-10-01T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-10-01/daily,1,neutral
+2026-10-02T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-10-02/daily,1,neutral
+2026-10-03T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-10-03/daily,1,neutral
+2026-10-04T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-10-04/daily,1,neutral
+2026-10-05T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-10-05/daily,1,neutral
+2026-10-06T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-10-06/daily,1,neutral
+2026-10-07T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-10-07/daily,1,neutral
+2026-10-08T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-10-08/daily,1,neutral
+2026-10-09T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-10-09/daily,1,neutral
+2026-10-10T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-10-10/daily,1,neutral
+2026-10-11T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-10-11/daily,1,neutral
+2026-10-12T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-10-12/daily,1,neutral
+2026-10-14T12:00:00+07:00,Jalur sepeda di Riverwatch,Riverwatch,facebook,https://example.org/riverwatch/2026-10-14/daily,1,neutral

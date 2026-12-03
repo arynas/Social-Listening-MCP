@@ -1,0 +1,4 @@
+{
+  "findings": [{"text": "Laporan merangkum volume yang tercatat pada periode ini.", "evidence": ["volume"]}],
+  "verdicts": [{"index": 1, "supported": true, "reason": "Fixture verdict for the scope-only finding."}]
+}

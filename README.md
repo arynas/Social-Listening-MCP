@@ -57,6 +57,8 @@ You can also check the tools without a model: `.venv/bin/python scripts/proof.py
 ## Config
 Copy `config.example.yaml` to `config.yaml` and edit it. See `docs/config.md`. Keys never go in the file.
 
+For daily checks, weekly reports, and offline replay, see [Scheduled checks and weekly reports](docs/scheduler.md).
+
 ## Layout
 - `slmcp/`: the package
 - `slmcp/adapters/`: one adapter per data source (CSV/JSON and RSS news are planned first)
