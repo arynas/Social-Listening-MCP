@@ -43,3 +43,11 @@ Run batches in ascending WIB date order. If a check fails, retry from the first 
 The scheduler checks the structured draft against the frozen evidence for job scope, WIB period, figures, links, warnings and coverage. When the latest recorded day falls before the end of a data-dependent period, the trace records `stale_data`. A confirmed data gap can produce a coverage alert with an explanation and no figures. Replay freshness is relative to the scheduled period and the verified source dates.
 
 Each candidate that passes the filter gets a trace in `alert-validation/<candidate-id>.json`. Passing traces contain `approval_draft` and its SHA-256. Held traces contain reason codes and fields. The scheduler validates the weekly report's rendered input file against the frozen inputs before review and uses the report checker for both exports. Weekly results record the validation step in `jobs/<job-id>/trace.json`, and checked exports retain their digest at registration.
+
+## Review scheduled alerts
+
+Pass `--alert-review` before `tick` or `replay` to stage validated alerts in `alerts.sqlite3` under the scheduler output directory. The model chooses one of two approved sentences. The date, figures, warnings and links come from the checked trace. Retries reuse the existing version. A model failure leaves the trace available for retry and records the error type.
+
+Start the authenticated loopback service with `python -m slmcp.alert_review --db /path/to/alerts.sqlite3 serve --port 8783`. Set `SLMCP_ALERT_REVIEW_KEY` in the service and its trusted UI backend. A protected source in Streamlit also needs `SLMCP_ALERT_REVIEW_URL` and a separate `SLMCP_ALERT_REVIEW_CODE`. A dedicated database should contain only alerts accessible to the reviewers of that deployment.
+
+Approve, reject or request changes on the displayed version. To submit revised text against the same checked evidence, run `python -m slmcp.alert_review --db /path/to/alerts.sqlite3 stage /path/to/alert-validation/ID.json --choice 1` after a reviewer requests changes. A pending draft expires after 24 hours. Approval rechecks validation, version and digest before inserting a single simulated receipt into the local outbox. This service has no external delivery adapter.

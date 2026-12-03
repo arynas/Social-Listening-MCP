@@ -24,6 +24,8 @@ from agent import (
     routed_caller,
     run_turn,
 )
+from alerts import ALERT_STATE, show_alerts
+from alerts import settings as alert_settings
 from answers import data_answer
 from protected_reports import ACCESS_ERRORS, attachment_html, report_headers, report_request
 from sources import SourceConfigError, load_sources, unlock_sources, visible_sources
@@ -77,6 +79,8 @@ def clear_chat():
     st.session_state.pop("report_owner", None)
     st.session_state.pop("private_report", None)
     st.session_state.pop("private_review_empty", None)
+    for key in ALERT_STATE:
+        st.session_state.pop(key, None)
 
 
 with st.sidebar:
@@ -408,6 +412,13 @@ def ask(question):
 st.markdown(header_html(THEME), unsafe_allow_html=True)
 if source_config:
     st.caption(f"Sumber data · {source.label} · tanggal acuan {source_today} WIB")
+if private_headers and all(alert_connection := alert_settings()):
+    if st.session_state.get("alert_page"):
+        show_alerts(*alert_connection)
+        st.stop()
+    if st.button("Alert terjadwal", key="open_alerts"):
+        st.session_state["alert_page"] = True
+        st.rerun()
 if private_headers and st.session_state.get("private_report"):
     show_private_report(st.session_state["private_report"])
     st.stop()
