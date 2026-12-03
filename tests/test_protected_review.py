@@ -244,9 +244,20 @@ def test_streamlit_final_decision_requires_an_explicit_button(protected, tmp_pat
     click("Buka akses")
     app.selectbox(key="source_choice").select("alternate").run()
     owner = app.session_state["report_owner"]
+    click("Status final review")
+    assert any("Belum ada laporan di chat ini" in item.value for item in app.info)
+    assert calls == [] and decisions == []
+    older_id, _ = ready_job(jobs, inputs, owner)
     report_id, url = ready_job(jobs, inputs, owner)
-    app.session_state["private_report"] = report_id
+    for saved in (older_id, report_id):
+        app.session_state["chat"]["turns"].append({
+            "question": "Make a report", "answer": "Outline ready", "groups": ["Krakatau reports"],
+            "model": model_label, "seconds": 0,
+            "steps": [{"name": "build_report", "result": {"report_id": saved}}],
+        })
     app.run()
+    click("Status final review")
+    assert app.session_state["private_report"] == report_id
     assert calls == [] and decisions == []
     assert any("tertahan" in info.value for info in app.info)
     click("Jalankan review final")
@@ -256,6 +267,10 @@ def test_streamlit_final_decision_requires_an_explicit_button(protected, tmp_pat
     click("Setujui final")
     assert decisions == ["publish", "approve"]
     assert any("Tanda terima simulasi tercatat" in item.value for item in app.success)
+    click("Kembali ke chat")
+    click("Status final review")
+    assert any("Tanda terima simulasi tercatat" in item.value for item in app.success)
+    assert len(calls) == 2 and decisions == ["publish", "approve"]
     click("Chat baru")
     assert "report_owner" not in app.session_state and "private_report" not in app.session_state
     assert not any(button.label == "Setujui final" for button in app.button)

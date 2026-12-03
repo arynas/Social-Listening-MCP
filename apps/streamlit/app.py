@@ -31,13 +31,14 @@ from theme import ThemeError, header_html, load_theme, welcome_html
 from slmcp.analyst import PilotError
 from slmcp.orchestrator import review_frozen_brief
 
+FINAL_REVIEW_SHORTCUT = "Status final review"
 SHORTCUTS = {
     "Tanya data": ("Social Listening",
                    "Berapa jumlah berita tentang banjir dari 1 sampai 14 Oktober 2026, "
                    "dan bagaimana sentimennya?"),
     "Laporan": ("Krakatau reports",
                 "Buatkan laporan berita tentang Krakatau dari 1 sampai 14 September 2026."),
-    "Status final review": ("Final review",
+    FINAL_REVIEW_SHORTCUT: ("Final review",
                             "Bagaimana status final review laporan e4753a09d6b24a94a7682456f5d94c66? "
                             "Versi mana yang disetujui dan apakah sudah dikirim?"),
 }
@@ -71,6 +72,7 @@ def clear_chat():
     st.session_state.pop("pending", None)
     st.session_state.pop("report_owner", None)
     st.session_state.pop("private_report", None)
+    st.session_state.pop("private_review_empty", None)
 
 
 with st.sidebar:
@@ -373,6 +375,8 @@ if private_headers and st.session_state.get("private_report"):
     show_private_report(st.session_state["private_report"])
     st.stop()
 shortcuts = [label for label, (group, _) in SHORTCUTS.items() if group in groups_for_source]
+if private_headers:
+    shortcuts.append(FINAL_REVIEW_SHORTCUT)
 bar = st.columns(1 + len(shortcuts), vertical_alignment="center")
 with bar[0].popover("➕ Tools", use_container_width=True):
     st.caption("Nyalakan tool untuk chat ini")
@@ -382,7 +386,17 @@ with bar[0].popover("➕ Tools", use_container_width=True):
 
 
 def shortcut(label):
-    """Switch on the shortcut's tool group and queue its question (runs before the next rerun)."""
+    """Open an owned review or queue a tool question before the next rerun."""
+    if label == FINAL_REVIEW_SHORTCUT and private_headers:
+        for turn in reversed(chat_state["turns"]):
+            for step in reversed(turn["steps"]):
+                result = step.get("result")
+                if (step["name"] == "build_report" and isinstance(result, dict)
+                        and result.get("report_id") and not (step.get("error") or result.get("error"))):
+                    st.session_state["private_report"] = result["report_id"]
+                    return
+        st.session_state["private_review_empty"] = True
+        return
     group, question = SHORTCUTS[label]
     if label == "Tanya data" and source.access_code_env is not None:
         question = "Berapa jumlah berita tentang banjir minggu lalu, dan bagaimana sentimennya?"
@@ -393,7 +407,11 @@ def shortcut(label):
 
 
 for column, label in zip(bar[1:], shortcuts, strict=True):
-    column.button(label, use_container_width=True, on_click=shortcut, args=(label,))
+    help_text = ("Buka review laporan terbaru di chat ini."
+                 if private_headers and label == FINAL_REVIEW_SHORTCUT else None)
+    column.button(label, use_container_width=True, on_click=shortcut, args=(label,), help=help_text)
+if st.session_state.pop("private_review_empty", False):
+    st.info("Belum ada laporan di chat ini. Buat laporan untuk melihat status review final.")
 pending = st.session_state.pop("pending", None)
 on = active_groups()
 st.caption("Tools aktif: " + (", ".join(on) if on else "tidak ada (chatbot biasa)"))

@@ -97,8 +97,9 @@ report page and exports. Report controls on the default source keep their existi
 
 Once the checker passes, select **Jalankan review final** in the same approval page. The selected model
 uses the report's frozen evidence for the brief and its review. The final approval shows the findings and
-the digest of the exact version. **Setujui final** records one local simulated delivery. **Tolak final**
-closes the review. Create a new report to submit a replacement. The final decision stays in the chat UI.
+the digest of the exact version. **Status final review** on the chat toolbar opens the latest report in
+that chat. Use an earlier report's own approval button to revisit it. **Setujui final** records one local
+simulated delivery. **Tolak final** closes the review. Create a new report to submit a replacement.
 
 Use `scripts/render_frozen_report.py` as `--report-renderer` with the checked `llm-report-kit` installed
 in `--report-python`. The private job freezes the selected news rows, comparison, coverage and source
