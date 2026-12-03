@@ -138,12 +138,13 @@ def test_picker_isolates_tool_route_and_history_and_relocks_on_new_chat(tmp_path
     assert fresh.selectbox(key="source_choice").options == ["Public snapshot"]
 
 
-def test_protected_report_approval_requires_a_button_and_relocks_on_new_chat(tmp_path, monkeypatch):
+@pytest.mark.parametrize("via_shortcut", [False, True])
+def test_protected_report_requires_approval_and_relocks(tmp_path, monkeypatch, via_shortcut):
     app_test = pytest.importorskip("streamlit.testing.v1").AppTest
     monkeypatch.setitem(sys.modules, "agent", agent)
     monkeypatch.setitem(sys.modules, "protected_reports", protected_reports)
     monkeypatch.setenv("SLMCP_MCP_URL", PUBLIC)
-    settings = config(tmp_path, report_access_env="TEST_REPORT_SERVICE_KEY")
+    settings = config(tmp_path, report_access_env="TEST_REPORT_SERVICE_KEY", today="2026-12-03")
     monkeypatch.setenv("SLMCP_SOURCES_CONFIG", str(settings))
     monkeypatch.setenv("TEST_SOURCE_CODE", "sample-code")
     monkeypatch.setenv("TEST_REPORT_SERVICE_KEY", "k" * 43)
@@ -153,12 +154,18 @@ def test_protected_report_approval_requires_a_button_and_relocks_on_new_chat(tmp
                       "end_date": "2026-10-02"}}
     requests = []
     model_messages = []
+    tool_calls = []
     spec = {"type": "function", "function": {"name": "build_report", "parameters": {}}}
     monkeypatch.setattr(agent, "group_tools", lambda *_: ([spec], {"build_report": PRIVATE}))
 
     def mcp_call(url, headers):
         assert url == PRIVATE and headers[REPORT_TOKEN] == "k" * 43
-        return lambda *_: (json.dumps(view), False)
+
+        def call(name, arguments):
+            tool_calls.append((name, arguments))
+            return json.dumps(view), False
+
+        return call
 
     def report_request(url, requested, headers, **options):
         assert url == PRIVATE and requested == report_id and headers[REPORT_OWNER]
@@ -186,8 +193,18 @@ def test_protected_report_approval_requires_a_button_and_relocks_on_new_chat(tmp
     app.text_input[0].set_value("sample-code")
     click("Buka akses")
     app.selectbox(key="source_choice").select("live").run()
-    app.toggle(key="tool:Krakatau reports").set_value(True).run()
-    app.chat_input[0].set_value("Make a report").run()
+    if via_shortcut:
+        click("Laporan")
+        assert not model_messages
+        assert tool_calls == [("build_report", {"keyword": "Krakatau", "template": "news-pilot",
+                                                "dates": {"start": "2026-11-23", "end": "2026-11-29"}})]
+        turn = app.session_state["chat"]["turns"][-1]
+        assert turn["steps"][0]["by_button"]
+        assert "2026-11-23 sampai 2026-11-29" in turn["question"]
+    else:
+        app.toggle(key="tool:Krakatau reports").set_value(True).run()
+        app.chat_input[0].set_value("Make a report").run()
+        assert model_messages and tool_calls == [("build_report", {})]
     owner = app.session_state["report_owner"]
     assert owner not in json.dumps(model_messages) and "k" * 43 not in json.dumps(model_messages)
     assert requests == []

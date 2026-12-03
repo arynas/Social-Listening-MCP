@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import time
+from datetime import date
 
 import streamlit as st
 from agent import (
@@ -19,6 +20,7 @@ from agent import (
     load_settings,
     mcp_caller,
     openai_chat,
+    parse_json,
     routed_caller,
     run_turn,
 )
@@ -30,6 +32,7 @@ from theme import ThemeError, header_html, load_theme, welcome_html
 
 from slmcp.analyst import PilotError
 from slmcp.orchestrator import review_frozen_brief
+from slmcp.recap import resolve_period
 
 FINAL_REVIEW_SHORTCUT = "Status final review"
 SHORTCUTS = {
@@ -70,6 +73,7 @@ def clear_chat():
     st.session_state["chat"] = {"history": [], "turns": []}
     st.session_state["downloads"] = {}
     st.session_state.pop("pending", None)
+    st.session_state.pop("pending_private_report", None)
     st.session_state.pop("report_owner", None)
     st.session_state.pop("private_report", None)
     st.session_state.pop("private_review_empty", None)
@@ -343,6 +347,39 @@ def check_status(report_id):
     st.rerun()
 
 
+def build_private_pilot():
+    start, end, _ = resolve_period("minggu lalu", None, None, date.fromisoformat(source_today))
+    question = f"Buatkan laporan berita tentang Krakatau minggu lalu ({start} sampai {end}, WIB)."
+    arguments = {"keyword": "Krakatau", "dates": {"start": start, "end": end}, "template": "news-pilot"}
+    started = time.monotonic()
+    with st.chat_message("user"):
+        st.markdown(question)
+    with st.chat_message("assistant"), st.spinner("Menyiapkan outline laporan…"):
+        try:
+            raw, failed = mcp_caller(source.mcp_url, headers=private_headers)("build_report", arguments)
+        except AgentError as error:
+            st.error(str(error))
+            return
+        result = parse_json(raw)
+        if failed or not isinstance(result, dict) or not result.get("report_id") or result.get("error"):
+            message = result.get("error") if isinstance(result, dict) else None
+            st.error(message or "Outline laporan belum tersedia.")
+            return
+
+    answer = "Outline siap. Buka halaman persetujuan untuk memeriksa laporan dan memulai render."
+    chat_state["history"].extend([
+        {"role": "user", "content": question},
+        {"role": "assistant", "content": f"{answer} ID laporan {result['report_id']}."},
+    ])
+    chat_state["turns"].append({
+        "question": question, "answer": answer,
+        "steps": [{"name": "build_report", "arguments": arguments, "raw": raw, "result": result,
+                   "error": None, "by_button": True}],
+        "seconds": time.monotonic() - started, "model": "tanpa model", "groups": ["Krakatau reports"],
+    })
+    st.rerun()
+
+
 def ask(question):
     groups = active_groups()
     started = time.monotonic()
@@ -400,9 +437,10 @@ def shortcut(label):
     group, question = SHORTCUTS[label]
     if label == "Tanya data" and source.access_code_env is not None:
         question = "Berapa jumlah berita tentang banjir minggu lalu, dan bagaimana sentimennya?"
-    if label == "Laporan" and private_headers:
-        question = "Buatkan laporan berita tentang Krakatau minggu lalu."
     st.session_state[f"tool:{group}"] = True
+    if label == "Laporan" and private_headers:
+        st.session_state["pending_private_report"] = True
+        return
     st.session_state["pending"] = question
 
 
@@ -413,6 +451,7 @@ for column, label in zip(bar[1:], shortcuts, strict=True):
 if st.session_state.pop("private_review_empty", False):
     st.info("Belum ada laporan di chat ini. Buat laporan untuk melihat status review final.")
 pending = st.session_state.pop("pending", None)
+pending_private_report = st.session_state.pop("pending_private_report", False)
 on = active_groups()
 st.caption("Tools aktif: " + (", ".join(on) if on else "tidak ada (chatbot biasa)"))
 
@@ -421,7 +460,9 @@ for index, turn in enumerate(chat_state["turns"]):
     show_turn(index, turn)
 
 typed = st.chat_input("Tanya tentang data berita…")
-if not chat_state["turns"] and not (pending or typed):
+if not chat_state["turns"] and not (pending or typed or pending_private_report):
     welcome.markdown(welcome_html(THEME), unsafe_allow_html=True)
-if pending or typed:
+if pending_private_report and private_headers:
+    build_private_pilot()
+elif pending or typed:
     ask(pending or typed)

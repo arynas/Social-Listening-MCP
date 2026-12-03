@@ -1,6 +1,8 @@
 """Tool loop of the Streamlit demo, with a fake model and fake MCP tools (no network)."""
 import io
 import json
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 from mcp.types import Tool
@@ -25,6 +27,45 @@ def scripted(*replies):
         return replies[len(seen) - 1]
 
     return chat, seen
+
+
+def test_protected_http_transport_waits_as_long_as_the_mcp_session(monkeypatch):
+    headers = {"x-example": "fixture"}
+    client = object()
+
+    @asynccontextmanager
+    async def http_client(*, headers, trust_env, timeout):
+        assert headers == {"x-example": "fixture"} and not trust_env
+        assert timeout.connect == 5 and timeout.read == 120
+        yield client
+
+    @asynccontextmanager
+    async def stream(url, *, http_client):
+        assert url == "http://127.0.0.1:8769/mcp" and http_client is client
+        yield object(), object()
+
+    class Session:
+        def __init__(self, read, write, *, read_timeout_seconds):
+            assert read_timeout_seconds == 120
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def initialize(self):
+            pass
+
+        async def call_tool(self, name, arguments):
+            assert name == "build_report" and arguments == {"keyword": "Example"}
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text="outline")], is_error=False)
+
+    monkeypatch.setattr(agent, "AsyncClient", http_client)
+    monkeypatch.setattr(agent, "streamable_http_client", stream)
+    monkeypatch.setattr(agent, "ClientSession", Session)
+    invoke = agent.mcp_caller("http://127.0.0.1:8769/mcp", headers=headers)
+    assert invoke("build_report", {"keyword": "Example"}) == ("outline", False)
 
 
 def test_tool_result_reaches_the_model_unchanged_and_steps_are_recorded():

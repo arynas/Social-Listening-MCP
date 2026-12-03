@@ -95,6 +95,9 @@ page stays in the same chat session. Both exports become available after the che
 chat open until the two files are saved. Starting a new chat or switching sources ends access to its
 report page and exports. Report controls on the default source keep their existing URLs.
 
+The protected **Laporan** shortcut prepares a Krakatau news outline for the previous Monday to Sunday
+in WIB directly through the report tool. Type a request in chat for other topics, dates or report types.
+
 Once the checker passes, select **Jalankan review final** in the same approval page. The selected model
 uses the report's frozen evidence for the brief and its review. The final approval shows the findings and
 the digest of the exact version. **Status final review** on the chat toolbar opens the latest report in
