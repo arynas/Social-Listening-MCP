@@ -4,8 +4,10 @@ import argparse
 import fcntl
 import hashlib
 import json
+import subprocess
 import sys
 from collections import Counter, defaultdict
+from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -18,10 +20,11 @@ import yaml
 from slmcp.adapters.base import Adapter, QueryError, filter_posts
 from slmcp.adapters.csv_json import FileAdapter
 from slmcp.adapters.memory import MemoryAdapter
-from slmcp.alert_filter import AlertFilterStore, AlertPolicy, load_alert_policy, measure_peak
+from slmcp.alert_filter import AlertFilterStore, AlertPolicy, load_alert_policy, measure_peak, stable_id
 from slmcp.analyst import openai_analyst
 from slmcp.config import ConfigError, build_adapter, load_config
-from slmcp.final_review import FinalReviews
+from slmcp.draft_validation import alert_evidence, decision, source_check, validate_alert, validate_report
+from slmcp.final_review import FinalReviews, ReviewConflict
 from slmcp.orchestrator import digests, read_json, review_frozen_brief, write_json
 from slmcp.protected_review import checked_report, reviewed_artifacts
 from slmcp.report import freeze_report_inputs
@@ -202,6 +205,7 @@ def daily_check(job, config, adapter, policy=None):
     result = {"state": "checked", "coverage": "complete", "candidates": []}
     if recorded is None:
         return {**result, "coverage": "unknown"}
+    result["data_through"] = max((day.isoformat() for day in recorded), default=None)
     missing = [day.isoformat() for day in days(baseline, job.end) if day not in recorded]
     if job.end not in recorded:
         return {
@@ -242,11 +246,14 @@ def daily_check(job, config, adapter, policy=None):
 
 def weekly_report(job, config, adapter, folder, render, chat):
     recorded = adapter.days_with_posts(job.start, job.end, job.kind)
-    if recorded is None:
-        return {"state": "coverage_unavailable", "coverage": "unknown"}
-    missing = [day.isoformat() for day in days(job.start, job.end) if day not in recorded]
-    if missing:
-        return {"state": "coverage_unavailable", "coverage": "missing", "missing_days": missing}
+    scope = job.payload()
+    through = max((day.isoformat() for day in recorded or ()), default=None)
+    missing = [day.isoformat() for day in days(job.start, job.end) if day not in (recorded or ())]
+    if recorded is None or missing:
+        coverage = "unknown" if recorded is None else "missing"
+        validation = decision(*source_check(scope, coverage, through))
+        return {"state": "coverage_unavailable", "coverage": coverage, "data_through": through,
+                "missing_days": missing, "validation": validation}
     inputs = freeze_report_inputs(
         adapter, config, job.topic, job.start, job.end, snapshot=job.source, source=job.kind
     )
@@ -255,8 +262,24 @@ def weekly_report(job, config, adapter, folder, render, chat):
         story["text"] = shorten(story["text"], width=54, placeholder="…")
     report = folder / "report"
     report.mkdir()
+    expected = deepcopy(inputs)
+    draft_path = report / "report-inputs.json"
+    write_json(draft_path, inputs)
     render(inputs, report)
-    files, checks, _, evidence = checked_report(report, json.dumps(inputs, ensure_ascii=False))
+    try:
+        draft_json = draft_path.read_text(encoding="utf-8")
+        draft = json.loads(draft_json)
+    except (OSError, ValueError):
+        draft = None
+    validation = validate_report(draft, expected, scope, "complete", through)
+    if validation["status"] == "held":
+        return {"state": "validation_held", "coverage": "complete", "data_through": through,
+                "validation": validation}
+    try:
+        files, checks, _, evidence = checked_report(report, draft_json)
+    except (ReviewConflict, OSError, ValueError):
+        return {"state": "validation_held", "coverage": "complete", "data_through": through,
+                "validation": decision(("report_checks_failed", "report/check_report.json"))}
     model, respond = chat(config)
     drafts = review_frozen_brief(evidence, respond, model)
     files.update(reviewed_artifacts(checks, drafts, evidence))
@@ -266,8 +289,10 @@ def weekly_report(job, config, adapter, folder, render, chat):
     return {
         "state": "awaiting_final_approval",
         "coverage": "complete",
+        "data_through": through,
         "report_total": inputs["facts"]["total"],
         "artifacts": artifacts,
+        "validation": validation,
     }
 
 
@@ -275,7 +300,16 @@ def publish_report(folder, store, job, result):
     if result["state"] != "awaiting_final_approval":
         return
     artifacts = result["artifacts"]
-    if digests(folder, artifacts) != artifacts:
+    try:
+        unchanged = digests(folder, artifacts) == artifacts
+    except FileNotFoundError:
+        unchanged = False
+    if not unchanged:
+        trace = read_json(folder / "trace.json")
+        held = decision(("artifact_integrity_mismatch", "report"))
+        if trace["steps"][-1] != held:
+            trace["steps"].append(held)
+            write_json(folder / "trace.json", trace)
         raise ValueError("The checked report changed after staging")
     files = {Path(name).name: (folder / name).read_bytes() for name in artifacts}
     scope = {**job.payload(), "query": json.loads(files["report-inputs.json"])["query"]}
@@ -285,11 +319,12 @@ def publish_report(folder, store, job, result):
 
 
 class Scheduler:
-    def __init__(self, root, sources, profiles, renderer, chat):
+    def __init__(self, root, sources, profiles, renderer, chat, *, alert_draft=None):
         root = root.resolve()
         self.root = root
         self.sources, self.profiles = sources, profiles
         self.renderer, self.chat = renderer, chat
+        self.alert_draft = alert_draft
         self.adapters = {}
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         for directory in ("jobs", "locks", "failures"):
@@ -297,6 +332,8 @@ class Scheduler:
         self.review_store = FinalReviews(root / "final-reviews.sqlite3")
         self.policies = {(p.source, p.name): p.alert_filter for p in profiles if p.alert_filter is not None}
         self.alerts = AlertFilterStore(root) if self.policies else None
+        if self.policies:
+            (root / "alert-validation").mkdir(mode=0o700, exist_ok=True)
 
     def adapter_for(self, source):
         if source not in self.adapters:
@@ -318,6 +355,8 @@ class Scheduler:
             folder.mkdir(mode=0o700)
             if job.end > today:
                 result = {"state": "coverage_unavailable", "coverage": "outside_snapshot"}
+                if job.task == "weekly":
+                    result["validation"] = decision(("outside_snapshot", "scope.end"))
             elif job.task == "daily":
                 result = daily_check(job, config, adapter, self.policies.get((job.source, job.profile)))
             else:
@@ -325,16 +364,17 @@ class Scheduler:
                 result = weekly_report(job, config, adapter, folder, render, self.chat)
             result.update(job_id=job.id, job=job.payload())
             write_json(folder / "result.json", result)
+            steps = [{"stage": "scheduler", "event": "input", **job.payload()}]
+            if "validation" in result:
+                steps.append({**result["validation"], "data_through": result.get("data_through")})
+            steps.append({"stage": job.task, "event": "decision", **result})
             write_json(
                 folder / "trace.json",
                 {
                     "schema_version": 1,
                     "job_id": job.id,
                     "timezone": "Asia/Jakarta",
-                    "steps": [
-                        {"stage": "scheduler", "event": "input", **job.payload()},
-                        {"stage": job.task, "event": "decision", **result},
-                    ],
+                    "steps": steps,
                 },
             )
             folder.rename(destination)
@@ -360,13 +400,31 @@ class Scheduler:
                 publish_report(destination, self.review_store, job, result)
             except Exception as error:
                 # Plugin and model exceptions can contain connection settings or response contents.
+                hold = {}
+                if isinstance(error, subprocess.SubprocessError):
+                    hold["steps"] = [decision(("report_checks_failed", "report/exports"))]
                 write_json(
-                    failure, {"job_id": job.id, "job": job.payload(), "error_type": type(error).__name__}
+                    failure,
+                    {"job_id": job.id, "job": job.payload(), "error_type": type(error).__name__, **hold},
                 )
                 return "failed"
             retry = failure.exists()
             failure.unlink(missing_ok=True)
             return "skipped" if existed and not retry else result["state"]
+
+    def validate_filtered_alert(self, row, result):
+        scope = result["job"]
+        # Version-one complete checks already verified the closing day, but did not store a watermark.
+        data_through = result.get("data_through", scope["end"] if result["coverage"] == "complete" else None)
+        expected = alert_evidence(scope, result, row)
+        draft = self.alert_draft(deepcopy(expected)) if self.alert_draft else expected
+        validation = validate_alert(draft, expected, {**result, "data_through": data_through})
+        trace = {"candidate_id": row["id"], "event_id": row["event_id"], "job_id": row["job_id"],
+                 "scope": scope, "data_through": data_through, **validation}
+        if validation["status"] == "pass":
+            trace.update(approval_draft=draft, draft_sha256=stable_id(draft))
+        write_json(self.root / "alert-validation" / f"{row['id']}.json", trace)
+        return validation["status"]
 
     def filter_day(self, jobs, counts, blocked):
         if not self.policies:
@@ -391,13 +449,19 @@ class Scheduler:
             if scope in blocked or any(stamp <= day.isoformat() for stamp in failed_days[scope]):
                 continue
             candidates = []
+            results = {}
             for job in batch:
                 result = read_json(self.root / "jobs" / job.id / "result.json")
+                results[job.id] = result
                 candidates.extend({"job_id": job.id, "topic": job.topic, "data_kind": job.kind,
                                    "coverage": result["coverage"], "candidate": candidate}
                                   for candidate in result.get("candidates", ()))
             decisions = self.alerts.decide(*scope, day, candidates, self.policies[scope])
             counts.update("alerts_passed" if row["state"] == "pass" else "alerts_held" for row in decisions)
+            for row in decisions:
+                if row["state"] == "pass":
+                    status = self.validate_filtered_alert(row, results[row["job_id"]])
+                    counts["alert_drafts_ready" if status == "pass" else "alert_drafts_held"] += 1
 
     def run(self, ticks):
         counts, blocked = Counter(), set()

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+import slmcp.scheduler as scheduler_module
 from slmcp.adapters.memory import MemoryAdapter
 from slmcp.config import ConfigError, load_config
 from slmcp.orchestrator import read_json
@@ -206,8 +207,10 @@ def test_scheduler_filters_real_csv_candidates_once_per_profile_day(plan, tmp_pa
     root = tmp_path / "state"
     when = at("2026-09-13T08:00:00+07:00")
     scheduler = make_scheduler(plan, root)
-    assert scheduler.run([when]) == Counter(checked=4, alerts_passed=2, alerts_held=2)
-    assert make_scheduler(plan, root).run([when]) == Counter(skipped=4, alerts_passed=2, alerts_held=2)
+    assert scheduler.run([when]) == Counter(checked=4, alerts_passed=2, alerts_held=2, alert_drafts_ready=2)
+    assert make_scheduler(plan, root).run([when]) == Counter(
+        skipped=4, alerts_passed=2, alerts_held=2, alert_drafts_ready=2,
+    )
     traces = [read_json(path) for path in (root / "alert-traces").glob("*.json")]
     assert {trace["source"] for trace in traces} == {"first", "second"}
     for trace in traces:
@@ -235,4 +238,119 @@ def test_alert_batch_waits_for_failed_daily_job_across_restarts(plan, tmp_path):
     traces = [read_json(path) for path in (root / "alert-traces").glob("*.json")]
     assert len(traces) == 2 and {trace["source"] for trace in traces} == {"second"}
     resumed = make_scheduler(plan, root).run(ticks)
-    assert resumed == Counter(checked=2, skipped=6, alerts_passed=2, alerts_held=2)
+    assert resumed == Counter(checked=2, skipped=6, alerts_passed=2, alerts_held=2, alert_drafts_ready=2)
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [None, "number_mismatch", "period_mismatch", "unverified_link", "stale_data", "warning_mismatch"],
+)
+def test_scheduler_validates_alert_before_exposing_approval_draft(plan, tmp_path, monkeypatch, issue):
+    raw = yaml.safe_load(plan.read_text())
+    raw["profiles"] = [{**raw["profiles"][0], "alert_filter": {}}]
+    plan.write_text(yaml.safe_dump(raw))
+    scheduler = make_scheduler(plan, tmp_path / "state")
+
+    def draft(claims):
+        if issue == "number_mismatch":
+            # A JSON boolean cannot stand in for a number, even if Python would consider them equal.
+            claims["figures"]["distinct_sources"] = True
+        elif issue == "period_mismatch":
+            claims["scope"]["end"] = "2026-09-11"
+        elif issue == "unverified_link":
+            claims["links"] = ["https://example.org/invented"]
+        elif issue == "warning_mismatch":
+            claims["warnings"] = ["Replacement for the verified warning."]
+        return claims
+
+    scheduler.alert_draft = draft
+    if issue == "stale_data":
+        check = scheduler_module.daily_check
+
+        def stale(job, *args):
+            return {**check(job, *args), "data_through": "2026-09-11"}
+
+        monkeypatch.setattr(scheduler_module, "daily_check", stale)
+
+    counts = scheduler.run([at("2026-09-13T07:00:00+07:00")])
+    trace, = [read_json(file) for file in (scheduler.root / "alert-validation").glob("*.json")]
+    assert trace["stage"] == "validation" and trace["scope"]["end"] == "2026-09-12"
+    if issue is None:
+        assert counts["alert_drafts_ready"] == 1
+        assert trace["status"] == "pass" and trace["approval_draft"]["figures"]["relevant_count"] == 12
+        assert trace["issues"] == [] and "draft_sha256" in trace
+    else:
+        assert counts["alert_drafts_held"] == 1 and not counts["alert_drafts_ready"]
+        assert trace["status"] == "held" and "approval_draft" not in trace
+        assert [finding["code"] for finding in trace["issues"]] == [issue]
+        assert trace["issues"][0]["reason"]
+
+
+@pytest.mark.parametrize(
+    "issue",
+    ["number_mismatch", "period_mismatch", "daily_date_mismatch", "unverified_link", "report_checks_failed"],
+)
+def test_weekly_validation_holds_before_registering_review(plan, tmp_path, issue):
+    scheduler = make_scheduler(plan, tmp_path / "state")
+    original = scheduler.renderer
+
+    def renderer(source):
+        def render(inputs, folder):
+            original(source)(inputs, folder)
+            path = folder / "report-inputs.json"
+            draft = read_json(path)
+            if issue == "number_mismatch":
+                draft["facts"]["total"] += 1
+            elif issue == "period_mismatch":
+                draft["query"]["start_date"] = "2026-09-08"
+            elif issue == "daily_date_mismatch":
+                draft["facts"]["daily_trend"][0]["date"] = "2026-09-08"
+            elif issue == "unverified_link":
+                draft["source_credit"] = {"name": "Invented", "url": "https://example.org/invented"}
+            else:
+                (folder / "check_report.json").write_text('{"status":"fail"}')
+            path.write_text(json.dumps(draft))
+        return render
+
+    scheduler.renderer = renderer
+    when = at("2026-09-14T08:00:00+07:00")
+    job = next(job for job in due_jobs(scheduler.profiles, when) if job.task == "weekly")
+    assert scheduler.run_job(job, when) == "validation_held"
+    assert scheduler.review_store.get(review_id=job.id) is None
+    trace = read_json(scheduler.root / "jobs" / job.id / "trace.json")
+    check, = [step for step in trace["steps"] if step["stage"] == "validation"]
+    expected = "period_mismatch" if issue == "daily_date_mismatch" else issue
+    assert check["status"] == "held" and [finding["code"] for finding in check["issues"]] == [expected]
+
+
+def test_weekly_stale_source_records_reason_and_keeps_review_empty(plan, tmp_path):
+    scheduler = make_scheduler(plan, tmp_path / "state")
+    when = at("2026-10-19T08:00:00+07:00")
+    job = next(job for job in due_jobs(scheduler.profiles, when) if job.task == "weekly")
+    assert scheduler.run_job(job, when) == "coverage_unavailable"
+    assert scheduler.review_store.get(review_id=job.id) is None
+    trace = read_json(scheduler.root / "jobs" / job.id / "trace.json")
+    check, = [step for step in trace["steps"] if step["stage"] == "validation"]
+    assert check["data_through"] == "2026-10-14" and check["issues"][0]["code"] == "stale_data"
+
+
+def test_weekly_interrupted_registration_rejects_changed_export(plan, tmp_path, monkeypatch):
+    scheduler = make_scheduler(plan, tmp_path / "state")
+    when = at("2026-09-14T08:00:00+07:00")
+    job = next(job for job in due_jobs(scheduler.profiles, when) if job.task == "weekly")
+    publish = scheduler.review_store.publish_checked_job
+
+    def disconnect(*_):
+        raise OSError("Connection interrupted before registration")
+
+    monkeypatch.setattr(scheduler.review_store, "publish_checked_job", disconnect)
+    assert scheduler.run_job(job, when) == "failed"
+    monkeypatch.setattr(scheduler.review_store, "publish_checked_job", publish)
+    folder = scheduler.root / "jobs" / job.id
+    (folder / "report" / "report.pdf").write_bytes(b"%PDF-different-export")
+    assert scheduler.run_job(job, when) == "failed"
+    assert scheduler.run_job(job, when) == "failed"
+    assert scheduler.review_store.get(review_id=job.id) is None
+    trace = read_json(folder / "trace.json")
+    holds = [step for step in trace["steps"] if step.get("status") == "held"]
+    assert len(holds) == 1 and holds[0]["issues"][0]["code"] == "artifact_integrity_mismatch"
