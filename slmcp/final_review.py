@@ -20,9 +20,10 @@ from mcp.types import ToolAnnotations
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import HTMLResponse, PlainTextResponse, Response
 
-from slmcp.actions import action_decision, action_event, check_action, delivery_action, execute_checked_action
+from slmcp.actions import action_decision, action_event, check_action, delivery_action
 from slmcp.analyst import NewsRequest, PilotError, openai_analyst
 from slmcp.context import brief_markdown
+from slmcp.delivery import DeliveryConflict, DeliveryUnavailable, delivery_adapter
 from slmcp.orchestrator import failure_message, read_json, start_run
 from slmcp.report_jobs import FORMATS, HEADERS, PAGE_HEADERS
 
@@ -112,11 +113,14 @@ def checked_bundle(folder):
 
 
 class FinalReviews:
-    def __init__(self, db):
+    def __init__(self, db, *, adapter="outbox"):
         self.db = db
+        self.outbox = delivery_adapter(adapter)
         db.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as conn:
             conn.executescript(SCHEMA)
+        with self.transaction() as conn:
+            self.outbox.prepare(conn)
 
     def connect(self):
         conn = sqlite3.connect(self.db, timeout=10)
@@ -131,8 +135,8 @@ class FinalReviews:
             yield conn
 
     @staticmethod
-    def event(conn, review_id, version, kind, note=""):
-        at = datetime.now(UTC).isoformat()
+    def event(conn, review_id, version, kind, note="", *, at=None):
+        at = at or datetime.now(UTC).isoformat()
         conn.execute("INSERT INTO events (review_id, version, kind, note, at) VALUES (?, ?, ?, ?, ?)",
                      (review_id, version, kind, note, at))
         return at
@@ -256,23 +260,25 @@ class FinalReviews:
             record(action_event(action, result, checks_passed=checks_passed))
             return None, reason
 
-        def simulate(result):
-            self.event(conn, review_id, version, "approved", note)
-            at = self.event(conn, review_id, version, "simulated_delivery", result["reason"])
-            artifacts = {path: file_digest for path, file_digest in report["manifest"].items()
-                         if path in ("report/report.pdf", "report/report.pptx", "report/analysis.md")}
-            receipt = {"mode": "simulation", "at": at, "version": version, "digest": digest,
-                       "artifacts": artifacts}
-            conn.execute("UPDATE reviews SET state = 'approved', note = ?, receipt = ? WHERE id = ?",
-                         (note, json.dumps(receipt), review_id))
-            return self.lookup(conn, "v.token = ?", report["token"])
-
+        artifacts = {path: file_digest for path, file_digest in manifest.items()
+                     if path in ("report/report.pdf", "report/report.pptx", "report/analysis.md")}
         # The human submission, current version check, and receipt share one transaction.
         approved = delivery_action(version, report["digest"])
-        result, updated = execute_checked_action(action, checks_passed=checks_passed, approved=approved,
-                                                 current=current, record=record, simulate=simulate)
-        if updated is not None:
-            return updated, None
+        try:
+            result, receipt = self.outbox.dispatch(
+                conn, review_id, action, content=json.dumps(manifest, sort_keys=True),
+                clock=lambda: datetime.now(UTC), checks_passed=checks_passed, approved=approved,
+                current=current, record=record, artifacts=artifacts,
+            )
+        except DeliveryConflict as error:
+            raise ReviewConflict(str(error)) from error
+        if receipt is not None:
+            at = receipt["at"]
+            self.event(conn, review_id, version, "approved", note, at=at)
+            self.event(conn, review_id, version, "simulated_delivery", result["reason"], at=at)
+            conn.execute("UPDATE reviews SET state = 'approved', note = ?, receipt = ? WHERE id = ?",
+                         (note, json.dumps(receipt), review_id))
+            return self.lookup(conn, "v.token = ?", report["token"]), None
         if digest != report["digest"]:
             return None, "The submitted digest differs from the reviewed version"
         return None, result["reason"]
@@ -337,12 +343,23 @@ def context_section(analysis, brief_url):
 def review_page(store, report):
     token, state = report["token"], report["state"]
     scope = report["scope"]
-    request = scope["request"]
+    if "request" in scope:
+        request = scope["request"]
+        keyword, start, end = request["keyword"], request["start"], request["end"]
+        snapshot, timezone = scope["snapshot"], scope["timezone"]
+    else:
+        query = scope["query"]
+        keyword, start, end = query["keyword"], query["start_date"], query["end_date"]
+        snapshot, timezone = query["snapshot"], query["timezone"]
     analysis = json.loads(store.artifact(token, "analysis.json"))
     reviewer = json.loads(store.artifact(token, "review.json"))
     checks = reviewer["s2_checks"]
     expected = checks["expected"]
-    volume = f"{expected['total']:,} headlines" if expected["data_available"] else "Outside snapshot coverage"
+    social = expected.get("source") == "social"
+    unit = "posts" if social else "headlines"
+    volume = f"{expected['total']:,} {unit}" if expected["data_available"] else "Outside snapshot coverage"
+    link_count = expected["post_links"] if social else expected["headline_links"]
+    link_label = "post" if social else "headline"
     findings = "".join(
         f"<li>{escape(item['text'])} <small>({escape(', '.join(item['evidence']))})</small></li>"
         for item in analysis["findings"]
@@ -368,9 +385,9 @@ def review_page(store, report):
     return HTMLResponse(f"""<!doctype html><html lang="en"><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <title>Final report review</title><main>
-        <h1>{escape(request['keyword'])} · Final report review</h1>
-        <p>{escape(request['start'])} through {escape(request['end'])} · {escape(scope['timezone'])}
-        · Snapshot {escape(scope['snapshot'])}</p>
+        <h1>{escape(keyword)} · Final report review</h1>
+        <p>{escape(start)} through {escape(end)} · {escape(timezone)}
+        · Snapshot {escape(snapshot)}</p>
         <h2>Version {report['version']} · {LABELS[state]}</h2>
         <p>Version digest <code>{report['digest']}</code></p>{note}{receipt}
         <h2>Reviewed report files</h2><p>{links}</p>
@@ -380,7 +397,7 @@ def review_page(store, report):
         <p>Reviewer {escape(reviewer['status'])}, {len(reviewer['findings'])} open findings.
         Figures, links and layout {escape(checks['status'])}, {len(checks['issues'])} issues.</p>
         <p>{expected['slides']} slides · {volume} ·
-        {expected['headline_links']} checked headline links.</p>
+        {link_count} checked {link_label} links.</p>
         <details><summary>Reviewed file hashes</summary><ul>{hashes}</ul></details>
         {form}</main></html>""", headers=PAGE_HEADERS)
 
@@ -491,9 +508,10 @@ def main(argv=None):
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", default=8771, type=int)
     serve.add_argument("--browser-url", default="http://127.0.0.1:8771")
+    serve.add_argument("--delivery", default="outbox", help="delivery adapter (only outbox is enabled)")
     args = parser.parse_args(argv)
     try:
-        store = FinalReviews(args.db)
+        store = FinalReviews(args.db, adapter=getattr(args, "delivery", "outbox"))
         if args.command == "action-trace":
             print(json.dumps({"steps": store.action_trace(args.review_id)}, ensure_ascii=False))
             return 0
@@ -516,6 +534,8 @@ def main(argv=None):
         if report is None:
             raise PilotError("Final report review not found")
         print(json.dumps(status(report), ensure_ascii=False))
+    except DeliveryUnavailable as error:
+        parser.error(str(error))
     except (KeyError, OSError, ValueError, PilotError, IndexError) as error:
         print(f"s3 final review: {failure_message(error)}", file=sys.stderr)
         return 1

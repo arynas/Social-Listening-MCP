@@ -18,10 +18,11 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from slmcp.actions import execute_checked_action, valid_digest
+from slmcp.actions import ALERT_DELIVERY, valid_digest
 from slmcp.alert_filter import stable_id
 from slmcp.analyst import openai_analyst, parse_model_json
 from slmcp.config import load_config
+from slmcp.delivery import DeliveryConflict, DeliveryUnavailable, delivery_adapter
 from slmcp.draft_validation import validate_alert
 from slmcp.orchestrator import read_json
 
@@ -115,17 +116,17 @@ CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY, id TEXT NOT NULL, version INTEGER NOT NULL,
     event TEXT NOT NULL, detail TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS outbox (
-    id TEXT PRIMARY KEY, version INTEGER NOT NULL, digest TEXT NOT NULL, receipt TEXT NOT NULL
-);
 """
 
 
 class AlertReviews:
-    def __init__(self, path, *, clock=lambda: datetime.now(UTC)):
+    def __init__(self, path, *, clock=lambda: datetime.now(UTC), adapter="outbox"):
         self.path, self.clock = path, clock
+        self.outbox = delivery_adapter(adapter)
         with self.transaction() as db:
             db.executescript(SCHEMA)
+        with self.transaction() as db:
+            self.outbox.prepare(db)
 
     @contextmanager
     def transaction(self):
@@ -154,13 +155,10 @@ class AlertReviews:
         state = "superseded" if superseded else row["state"]
         if state == PENDING and self.clock() >= datetime.fromisoformat(row["expires"]):
             state = "expired"
-        receipt = db.execute(
-            "SELECT receipt FROM outbox WHERE id=? AND version=?", (row["id"], row["version"])
-        ).fetchone()
         view = {key: row[key] for key in ("id", "version", "digest", "summary", "note")} | {
             "state": state,
             "draft": json.loads(row["checked"])["approval_draft"],
-            "receipt": json.loads(receipt[0]) if receipt else None,
+            "receipt": self.outbox.receipt(db, row["id"], row["version"]),
         }
         return {**view, "text": render_alert(view)}
 
@@ -257,39 +255,28 @@ class AlertReviews:
                 else:
                     checked = stable_id([case, version, trace, row["summary"]]) == digest
                 action = {
-                    "kind": "simulate_alert_delivery",
+                    "kind": ALERT_DELIVERY,
                     "target": "local_alert_outbox",
                     "scope": {"alert_count": 1},
                     "version": version,
                     "digest": digest,
                 }
 
-                def simulate(_):
-                    receipt = {
-                        "mode": "simulation",
-                        "version": version,
-                        "digest": digest,
-                        "at": self.clock().isoformat(),
-                    }
-                    db.execute(
-                        "INSERT INTO outbox VALUES (?,?,?,?)", (case, version, digest, json.dumps(receipt))
+                try:
+                    result, receipt = self.outbox.dispatch(
+                        db, case, action, content=view["text"], clock=self.clock,
+                        checks_passed=checked, approved=action,
+                        current={"version": row["version"], "digest": row["digest"]},
+                        record=lambda entry: self.event(db, case, version, "action_checked", entry),
                     )
+                except DeliveryConflict as error:
+                    raise AlertError("receipt_conflict") from error
+                if receipt is not None:
                     db.execute(
                         "UPDATE versions SET state='approved', note=? WHERE id=? AND version=?",
                         (note, case, version),
                     )
                     self.event(db, case, version, "simulated_delivery", receipt)
-                    return receipt
-
-                result, receipt = execute_checked_action(
-                    action,
-                    checks_passed=checked,
-                    approved=action,
-                    current={"version": version, "digest": digest},
-                    record=lambda entry: self.event(db, case, version, "action_checked", entry),
-                    simulate=simulate,
-                )
-                if receipt is not None:
                     return self.view(db, self.current(db, case))
                 conflict = result["code"]
         raise AlertError(conflict)
@@ -373,12 +360,16 @@ def main(argv=None):
     serve = commands.add_parser("serve")
     serve.add_argument("--port", type=int, required=True)
     serve.add_argument("--key-env", default="SLMCP_ALERT_REVIEW_KEY")
+    serve.add_argument("--delivery", default="outbox", help="delivery adapter (only outbox is enabled)")
     stage = commands.add_parser("stage")
     stage.add_argument("trace", type=Path)
     stage.add_argument("--model-config", type=Path)
     stage.add_argument("--choice", type=int, choices=(0, 1))
     args = parser.parse_args(argv)
-    store = AlertReviews(args.db)
+    try:
+        store = AlertReviews(args.db, adapter=getattr(args, "delivery", "outbox"))
+    except DeliveryUnavailable as error:
+        parser.error(str(error))
     if args.command == "serve":
         uvicorn.run(
             create_app(store, os.environ.get(args.key_env)),

@@ -1,3 +1,5 @@
+import hashlib
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -63,7 +65,14 @@ def test_valid_alert_requires_approval_and_retry_creates_one_simulation(tmp_path
     with ThreadPoolExecutor() as workers:
         results = list(workers.map(lambda _: store.decide(view["id"], proposal(view, "approve")), range(4)))
     assert all(result["receipt"] == results[0]["receipt"] for result in results)
-    assert results[0]["receipt"]["mode"] == "simulation" and outbox(store) == [(view["id"], 1)]
+    receipt = results[0]["receipt"]
+    assert receipt["mode"] == "simulation" and outbox(store) == [(view["id"], 1)]
+    assert receipt["target"] == "local_alert_outbox"
+    assert receipt["content_sha256"] == hashlib.sha256(view["text"].encode()).hexdigest()
+    with closing(sqlite3.connect(store.path)) as db:
+        assert db.execute("SELECT content FROM outbox").fetchone() == (view["text"],)
+        actions = db.execute("SELECT detail FROM events WHERE event='action_checked'").fetchall()
+    assert len(actions) == 1 and json.loads(actions[0][0])["decision"] == "allow"
 
 
 def test_rejection_and_old_version_do_not_deliver(tmp_path):
@@ -134,3 +143,20 @@ def test_review_api_shares_one_state_and_hides_it_without_reviewer_key(tmp_path)
         result = second.post(path, headers=headers, json=proposal(view, "approve"))
         assert result.status_code == 200 and result.json()["receipt"] is not None
         assert first.get(path, headers=headers).json()["receipt"] == result.json()["receipt"]
+
+
+def test_outbox_write_failure_rolls_back_approval_and_can_be_retried(tmp_path):
+    store = AlertReviews(tmp_path / "review.sqlite3")
+    trace = checked()
+    view = store.publish(trace, choose_copy(trace))
+    with store.transaction() as db:
+        db.execute("""CREATE TRIGGER fail_outbox BEFORE INSERT ON outbox
+                   BEGIN SELECT RAISE(ABORT, 'outbox write failed'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="outbox write failed"):
+        store.decide(view["id"], proposal(view, "approve"))
+    assert store.get(view["id"]) == view and outbox(store) == []
+    with store.transaction() as db:
+        assert db.execute("SELECT count(*) FROM events WHERE event='action_checked'").fetchone()[0] == 0
+        db.execute("DROP TRIGGER fail_outbox")
+    assert store.decide(view["id"], proposal(view, "approve"))["receipt"] is not None
+    assert outbox(store) == [(view["id"], 1)]

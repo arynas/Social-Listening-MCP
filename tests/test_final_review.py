@@ -110,7 +110,13 @@ def test_revision_requires_current_checked_bundle_and_delivers_only_once(tmp_pat
         receipts = list(executor.map(approve, range(4)))
     assert receipts.count(receipts[0]) == 4
     assert receipts[0]["version"] == 2 and receipts[0]["digest"] == second["digest"]
+    assert receipts[0]["target"] == "local_receipt"
+    assert receipts[0]["content_sha256"] == second["digest"]
     assert receipts[0]["artifacts"]["report/report.pdf"] == second["manifest"]["report/report.pdf"]
+    with closing(store.connect()) as conn:
+        saved, = conn.execute("SELECT version,content,receipt FROM outbox WHERE id=?", (case,)).fetchall()
+        assert saved["version"] == 2 and json.loads(saved["content"]) == second["manifest"]
+        assert json.loads(saved["receipt"]) == receipts[0]
     assert event_kinds(store, case) == ["published", "changes_requested", "action_checked", "published",
                                         "action_checked", "action_checked", "approved", "simulated_delivery"]
     audit = store.action_trace(case)
@@ -118,6 +124,25 @@ def test_revision_requires_current_checked_bundle_and_delivers_only_once(tmp_pat
         (1, "block"), (1, "block"), (2, "allow"),
     ]
     assert FinalReviews(db).get(review_id=case)["receipt"] == receipts[0]
+
+
+def test_approval_retry_preserves_a_receipt_from_before_the_outbox(tmp_path):
+    path = tmp_path / "review.sqlite3"
+    store = FinalReviews(path)
+    report = store.publish(bundle(tmp_path / "old"))
+    token, digest = report["token"], report["digest"]
+    approved = store.decide(token, digest, "approve", "")
+    original = {key: value for key, value in approved["receipt"].items()
+                if key not in {"target", "content_sha256"}}
+    with store.transaction() as db:
+        db.execute("UPDATE reviews SET receipt=? WHERE id=?", (json.dumps(original), report["review_id"]))
+        db.execute("DROP TABLE outbox")
+
+    reopened = FinalReviews(path)
+    assert reopened.decide(token, digest, "approve", "")["receipt"] == original
+    with closing(reopened.connect()) as db:
+        assert db.execute("SELECT count(*) FROM outbox").fetchone()[0] == 0
+    assert event_kinds(reopened, report["review_id"]).count("simulated_delivery") == 1
 
 
 def test_changed_or_failing_bundle_cannot_be_published(tmp_path):

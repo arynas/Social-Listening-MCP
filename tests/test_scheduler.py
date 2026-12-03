@@ -8,11 +8,12 @@ from pathlib import Path
 
 import pytest
 import yaml
+from starlette.testclient import TestClient
 
 import slmcp.scheduler as scheduler_module
 from slmcp.adapters.memory import MemoryAdapter
 from slmcp.config import ConfigError, load_config
-from slmcp.final_review import PENDING, ReviewConflict
+from slmcp.final_review import PENDING, ReviewConflict, create_server
 from slmcp.orchestrator import read_json
 from slmcp.reviewer import report_summary
 from slmcp.scheduler import (
@@ -390,7 +391,17 @@ def test_scheduled_receipt_binds_validation_and_current_approval(plan, tmp_path)
     with store.transaction() as conn:
         conn.execute("UPDATE artifacts SET content=? WHERE token=? AND name='validation.json'",
                      (files["validation.json"], token))
-    approved = store.decide(token, report["digest"], "approve", "")
+    origin = "http://127.0.0.1:8771"
+    server = create_server(store, origin)
+    url = f"/final-review/{token}"
+    with TestClient(server.streamable_http_app(), base_url=origin) as browser:
+        page = browser.get(url)
+        assert page.status_code == 200 and "checked post links" in page.text
+        assert "2026-09-07 through 2026-09-13" in page.text and "Asia/Jakarta" in page.text
+        form = {"action": "approve", "digest": report["digest"], "note": ""}
+        page = browser.post(url, data=form, headers={"Origin": origin})
+        assert page.status_code == 200 and "Simulated delivery recorded" in page.text
+    approved = store.get(review_id=job.id)
     assert approved["receipt"]["mode"] == "simulation"
     assert store.decide(token, report["digest"], "approve", "")["receipt"] == approved["receipt"]
     local = read_json(scheduler.root / "jobs" / job.id / "trace.json")

@@ -3,10 +3,11 @@
 import re
 
 DELIVERY = "simulate_report_delivery"
+ALERT_DELIVERY = "simulate_alert_delivery"
 TARGET = "local_receipt"
 IRREVERSIBLE = {
     DELIVERY: (TARGET, "report_count"),
-    "simulate_alert_delivery": ("local_alert_outbox", "alert_count"),
+    ALERT_DELIVERY: ("local_alert_outbox", "alert_count"),
     "publish_report": ("local_publication", "report_count"),
     "delete_records": ("fixtures", "record_count"),
 }
