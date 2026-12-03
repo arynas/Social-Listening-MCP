@@ -170,11 +170,14 @@ def analyst_sources(evidence):
     facts = evidence["facts"]
     if not evidence["data_available"]:
         return {"coverage": evidence["warnings"]}
-    return {
+    sources = {
         "coverage": evidence["warnings"], "volume": facts["total"], "trend": facts["daily_trend"],
         "peak": facts["peak"], "change": facts["change"],
-        "headlines": [{"source": story["source"], "text": story["text"]} for story in facts["top_stories"]],
     }
+    if evidence.get("source") == "social":
+        return {**sources, "sentiment": facts["sentiment"], "platforms": facts["platforms"]}
+    return {**sources, "headlines": [{"source": story["source"], "text": story["text"]}
+                                     for story in facts["top_stories"]]}
 
 
 def parse_findings(text, sources, *, field="findings", minimum=1, maximum=3):
@@ -206,6 +209,11 @@ def make_brief(evidence, chat, model, *, feedback=None, change_note=None, instru
     context = evidence.get("context")
     available = usable_sources(context) if context else {}
     prompt, payload = PILOT_SYSTEM, sources
+    if evidence.get("source") == "social":
+        prompt = prompt.replace("public news-headline report", "social media report").replace(
+            "Volume pemberitaan", "Volume postingan",
+        )
+        prompt = prompt.replace("one to three findings", "one or two findings")
     if instructions:
         prompt += "\n" + instructions
     if available:

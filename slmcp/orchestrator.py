@@ -33,6 +33,10 @@ Cite the exact evidence key: peak for the highest day, trend for observed change
 change for the direction of a complete period comparison, or volume for the total.
 Keep one observation per finding. Use plain directions such as higher, lower, or unchanged.
 Avoid claims about topic dominance, causes, or impacts. The report figures support counts and trends."""
+SOCIAL_BRIEF_INSTRUCTIONS = """Write one or two findings about the observed social media posts.
+Cite the evidence key for each observation: trend, peak, change, sentiment, platforms, or volume.
+Use only the supplied data. Discuss engagement within a platform and only where it was measured.
+Avoid claims about population opinion, causation, unique reach, or rankings across platforms."""
 
 
 def read_json(path):
@@ -184,7 +188,10 @@ def render_draft(run_kit, data_dir, inputs_path, candidate, brief):
 
 def review_frozen_brief(evidence, chat, model):
     """Run the analyst and reviewer against the already checked report's evidence."""
-    brief = make_brief(evidence, chat, model, instructions=FROZEN_BRIEF_INSTRUCTIONS)
+    instructions = (
+        SOCIAL_BRIEF_INSTRUCTIONS if evidence.get("source") == "social" else FROZEN_BRIEF_INSTRUCTIONS
+    )
+    brief = make_brief(evidence, chat, model, instructions=instructions)
     drafts = []
     for revision in range(MAX_REVISIONS + 1):
         verdicts = []
@@ -199,7 +206,7 @@ def review_frozen_brief(evidence, chat, model):
             brief = {**brief, "findings": supported}
         else:
             brief = make_brief(
-                evidence, chat, model, feedback=findings, instructions=FROZEN_BRIEF_INSTRUCTIONS,
+                evidence, chat, model, feedback=findings, instructions=instructions,
             )
     raise PilotError("The analysis still has unresolved reviewer findings")
 

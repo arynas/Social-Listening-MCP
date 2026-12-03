@@ -26,10 +26,13 @@ def checked_job(root, job):
     hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
     # Include the job ID so an analysis result from another job cannot be submitted here.
     fingerprint = hashlib.sha256(json.dumps([job["id"], hashes], sort_keys=True).encode()).hexdigest()
-    evidence = {"data_available": inputs["data_available"], "facts": public_facts(inputs["facts"]),
-                "warnings": inputs["warnings"]}
-    if evidence["data_available"]:
-        evidence["facts"]["top_stories"] = []
+    if inputs["query"].get("source") == "social":
+        evidence = {"source": "social", "facts": inputs["facts"]}
+    else:
+        evidence = {"facts": public_facts(inputs["facts"])}
+        if inputs["data_available"]:
+            evidence["facts"]["top_stories"] = []
+    evidence.update(data_available=inputs["data_available"], warnings=inputs["warnings"])
     return files, checks, inputs, evidence, fingerprint
 
 

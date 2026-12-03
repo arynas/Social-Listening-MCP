@@ -177,10 +177,11 @@ def show_private_report(report_id):
     query, status = view["query"], view["status"]
     st.text(f"{query['keyword']} · {query['start_date']} sampai {query['end_date']} (WIB)")
     st.text(f"Sumber · {query['snapshot']}")
+    noun = "postingan" if query.get("source") == "social" else "judul"
     if summary := view.get("summary"):
-        st.text(f"{summary['total']} judul")
+        st.text(f"{summary['total']} {noun}")
         if peak := summary.get("peak"):
-            st.text(f"Puncak {peak['count']} judul pada {peak['at']}")
+            st.text(f"Puncak {peak['count']} {noun} pada {peak['at']}")
     for item in view["outline"]:
         st.text(item)
     for warning in view["warnings"]:

@@ -9,6 +9,7 @@ from slmcp.config import ConfigError, build_adapter, load_config
 from slmcp.recap import from_config as recap_config
 from slmcp.recap import news_recap
 from slmcp.schema import WIB
+from slmcp.social_report import social_report_inputs
 from slmcp.trend import entity_trend
 from slmcp.trend import from_config as trend_config
 
@@ -25,7 +26,7 @@ class FrozenNews(Adapter):
         return self.recorded
 
 
-def freeze_report_inputs(adapter, config, keyword, start_date, end_date, *, snapshot):
+def freeze_report_inputs(adapter, config, keyword, start_date, end_date, *, snapshot, source="news"):
     """Read the selected period and comparison once per job before exposing an outline."""
     today = parse_day(config.today, "today") if config.today else datetime.now(WIB).date()
     limit = config.max_analysis_days or 31
@@ -34,8 +35,13 @@ def freeze_report_inputs(adapter, config, keyword, start_date, end_date, *, snap
     if start.toordinal() <= days:
         raise QueryError("Report dates must leave room for the previous period.")
     previous = start - timedelta(days=days)
-    rows = [post for post in adapter.search(keyword, previous, end, today=today) if post.platform == "news"]
-    recorded = adapter.days_with_posts(previous, end, "news")
+    if source not in {"news", "social"}:
+        raise QueryError("Use the news or social report source.")
+    rows = [post for post in adapter.search(keyword, previous, end, today=today)
+            if (post.platform == "news") == (source == "news")]
+    recorded = adapter.days_with_posts(previous, end, source)
+    if source == "social":
+        return social_report_inputs(rows, recorded, keyword, start, end, previous, snapshot)
     if recorded is not None and any(start + timedelta(days=i) not in recorded for i in range(days)):
         raise QueryError("Some report dates have no stored news. Choose a complete range for the deck.")
     return build_report_inputs(FrozenNews(rows, recorded), replace(config, today=today.isoformat()),

@@ -253,9 +253,12 @@ def build_server(config, *, report_jobs=None, report_snapshot=None):
 
 def add_report_tools(server, adapter, config, jobs, snapshot):
     approval_help = ("Use the app's approval page. " if jobs.protected else "Show the approval link. ")
+    social_help = "For a social media report, choose template social-pilot. " if jobs.protected else ""
+
     @server.tool(name="build_report", structured_output=False, description=(
-        "Prepare an outline for a news report. Dates have start and end in YYYY-MM-DD (WIB). Use the "
-        "four-slide news-pilot template. Show the outline and warnings. " + approval_help +
+        "Prepare an outline for a report. Dates have start and end in YYYY-MM-DD (WIB). "
+        f"For news use the four-slide news-pilot template. {social_help}Show the outline and warnings. "
+        + approval_help +
         "Wait for the user to approve. Rendering starts only after approval. Keep the report_id."
     ))
     def build_report(
@@ -267,18 +270,25 @@ def add_report_tools(server, adapter, config, jobs, snapshot):
         problem = check_keyword(keyword)
         if problem:
             return compact({"error": problem})
-        if pages != 4 or template != "news-pilot":
-            return compact({"error": "The renderer supports four slides with the news-pilot template."})
+        templates = {"news-pilot", "social-pilot"} if jobs.protected else {"news-pilot"}
+        if pages != 4 or template not in templates:
+            allowed = ", ".join(sorted(templates))
+            return compact({"error": f"Choose four slides and a supported template: {allowed}"})
         if set(dates) != {"start", "end"}:
             return compact({"error": "dates must contain start and end (YYYY-MM-DD)."})
         try:
-            prepare = freeze_report_inputs if jobs.protected else build_report_inputs
-            inputs = prepare(
-                adapter, config, keyword, dates["start"], dates["end"], snapshot=snapshot,
-            )
+            if jobs.protected:
+                source = "social" if template == "social-pilot" else "news"
+                inputs = freeze_report_inputs(
+                    adapter, config, keyword, dates["start"], dates["end"], snapshot=snapshot, source=source,
+                )
+            else:
+                inputs = build_report_inputs(
+                    adapter, config, keyword, dates["start"], dates["end"], snapshot=snapshot,
+                )
         except QueryError as exc:
             return compact({"error": str(exc)})
-        if inputs["data_available"] and inputs["facts"]["peak"] is None:
+        if template == "news-pilot" and inputs["data_available"] and inputs["facts"]["peak"] is None:
             inputs["outline"].insert(2, {"title": "No matching headlines", "uses": ["facts.total"]})
         return compact(jobs.create(inputs, owner=owner))
 
