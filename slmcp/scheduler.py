@@ -18,6 +18,7 @@ import yaml
 from slmcp.adapters.base import Adapter, QueryError, filter_posts
 from slmcp.adapters.csv_json import FileAdapter
 from slmcp.adapters.memory import MemoryAdapter
+from slmcp.alert_filter import AlertFilterStore, AlertPolicy, load_alert_policy, measure_peak
 from slmcp.analyst import openai_analyst
 from slmcp.config import ConfigError, build_adapter, load_config
 from slmcp.final_review import FinalReviews
@@ -48,6 +49,7 @@ class Profile:
     kinds: tuple[str, ...]
     daily_at: time
     weekly_at: time
+    alert_filter: AlertPolicy | None = None
 
 
 @dataclass(frozen=True)
@@ -112,16 +114,9 @@ def load_schedule(path):
     if not isinstance(raw["profiles"], list) or not raw["profiles"]:
         raise ConfigError("profiles: give at least one profile")
     profiles = {}
+    required = {"name", "source", "topics", "report_topic", "kinds", "daily_at", "weekly_at"}
     for row in raw["profiles"]:
-        if not isinstance(row, dict) or set(row) != {
-            "name",
-            "source",
-            "topics",
-            "report_topic",
-            "kinds",
-            "daily_at",
-            "weekly_at",
-        }:
+        if not isinstance(row, dict) or set(row) - {"alert_filter"} != required:
             raise ConfigError(
                 "Each profile needs name, source, topics, report_topic, kinds, daily_at and weekly_at"
             )
@@ -150,6 +145,7 @@ def load_schedule(path):
             tuple(dict.fromkeys(kinds)),
             schedule_time(row, "daily_at"),
             schedule_time(row, "weekly_at"),
+            load_alert_policy(row.get("alert_filter"), topics),
         )
     return sources, tuple(profiles.values())
 
@@ -200,7 +196,7 @@ class ScheduledFile(Adapter):
         return self.recorded[source].intersection(days(start, end))
 
 
-def daily_check(job, config, adapter):
+def daily_check(job, config, adapter, policy=None):
     baseline = job.start - config.spikes.window_days * DAY
     recorded = adapter.days_with_posts(baseline, job.end, job.kind)
     result = {"state": "checked", "coverage": "complete", "candidates": []}
@@ -224,6 +220,8 @@ def daily_check(job, config, adapter):
     for field, kind in (("spikes", "volume"), ("negative_spikes", "negative")):
         for spike in data.get(field, ()):
             candidate = {name: spike[name] for name in ("count", "baseline_median", "z", "ratio_to_median")}
+            if policy:
+                candidate["spread"] = spike["spread"]
             result["candidates"].append(
                 {
                     "kind": kind,
@@ -232,6 +230,13 @@ def daily_check(job, config, adapter):
                     "samples": spike.get("samples", []) if job.kind == "news" else [],
                 }
             )
+    if policy and result["candidates"]:
+        today = date.fromisoformat(config.today) if config.today else None
+        posts = adapter.search(job.topic, job.end, job.end, today=today)
+        peak = measure_peak((p for p in posts if (p.platform == "news") == (job.kind == "news")),
+                            job.topic, policy.excluded_context.get(job.topic, ()))
+        for candidate in result["candidates"]:
+            candidate["filter_evidence"] = peak[candidate["kind"]]
     return {**result, "total": data["total"], "warnings": data["must_tell_user"]}
 
 
@@ -290,6 +295,8 @@ class Scheduler:
         for directory in ("jobs", "locks", "failures"):
             (root / directory).mkdir(mode=0o700, exist_ok=True)
         self.review_store = FinalReviews(root / "final-reviews.sqlite3")
+        self.policies = {(p.source, p.name): p.alert_filter for p in profiles if p.alert_filter is not None}
+        self.alerts = AlertFilterStore(root) if self.policies else None
 
     def adapter_for(self, source):
         if source not in self.adapters:
@@ -312,7 +319,7 @@ class Scheduler:
             if job.end > today:
                 result = {"state": "coverage_unavailable", "coverage": "outside_snapshot"}
             elif job.task == "daily":
-                result = daily_check(job, config, adapter)
+                result = daily_check(job, config, adapter, self.policies.get((job.source, job.profile)))
             else:
                 render = self.renderer(self.sources[job.source])
                 result = weekly_report(job, config, adapter, folder, render, self.chat)
@@ -361,8 +368,44 @@ class Scheduler:
             failure.unlink(missing_ok=True)
             return "skipped" if existed and not retry else result["state"]
 
+    def filter_day(self, jobs, counts, blocked):
+        if not self.policies:
+            return
+        batches = defaultdict(list)
+        for job, state in jobs.items():
+            scope = (job.source, job.profile)
+            if job.task == "daily" and scope in self.policies:
+                batches[scope].append(job)
+                if state in {"failed", "busy"}:
+                    blocked.add(scope)
+        failed_days = defaultdict(list)
+        for path in (self.root / "failures").glob("*.json"):
+            try:
+                job = read_json(path)["job"]
+            except FileNotFoundError:  # Another worker may have completed the retry.
+                continue
+            if job["task"] == "daily":
+                failed_days[job["source"], job["profile"]].append(job["end"])
+        for scope, batch in batches.items():
+            day = batch[0].end
+            if scope in blocked or any(stamp <= day.isoformat() for stamp in failed_days[scope]):
+                continue
+            candidates = []
+            for job in batch:
+                result = read_json(self.root / "jobs" / job.id / "result.json")
+                candidates.extend({"job_id": job.id, "topic": job.topic, "data_kind": job.kind,
+                                   "coverage": result["coverage"], "candidate": candidate}
+                                  for candidate in result.get("candidates", ()))
+            decisions = self.alerts.decide(*scope, day, candidates, self.policies[scope])
+            counts.update("alerts_passed" if row["state"] == "pass" else "alerts_held" for row in decisions)
+
     def run(self, ticks):
-        return Counter(self.run_job(job, at) for at in ticks for job in due_jobs(self.profiles, at))
+        counts, blocked = Counter(), set()
+        for at in ticks:
+            jobs = {job: self.run_job(job, at) for job in due_jobs(self.profiles, at)}
+            counts.update(jobs.values())
+            self.filter_day(jobs, counts, blocked)
+        return counts
 
 
 def configured_chat(config):

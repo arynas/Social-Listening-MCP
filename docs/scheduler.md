@@ -25,3 +25,15 @@ python -m slmcp.scheduler --config config.schedule.example.yaml \
 ```
 
 `jobs/<job-id>/result.json` and `trace.json` record the source, profile, kind, period and result. Weekly drafts include the checked PPTX, PDF, review and file digests. `final-reviews.sqlite3` holds the pending review versions. An overlapping run skips jobs in progress. Failed jobs can be retried and use any checked drafts already staged. Their error type is recorded under `failures/`. Keep the output directory private when running with a restricted source.
+
+## Filter candidates before validation
+
+Set `alert_filter: {}` in a profile to use the default thresholds or override them in the schedule YAML. The example raises the news minimum to two distinct sources and excludes the whole word `tottenham` from the `ott` topic. Policy is local to a source and profile.
+
+1. **Relevance** checks whole-word matches and the profile's context exclusions against peak rows. The default requires at least half of the observed rows to be relevant. A coverage candidate needs a confirmed gap in recorded days. A spike needs peak evidence consistent with the detector count.
+2. **Materiality** checks relevant count (minimum 3, or 10 with a zero baseline), robust z (3), ratio to a positive median (2), distinct source labels (1), and negative share (25% for negative spikes). With context exclusions, materiality caps the score using the relevant count and the existing baseline. Confirmed coverage gaps stay eligible as data-health alerts.
+3. **Economy** gives priority to urgent candidates (robust z of 8), then to the largest scores and counts. The defaults allow two alerts per day per source/profile and two per topic per WIB calendar week. Urgent alerts may exceed these budgets. For a topic and data kind, adjacent spike days within one day share an event, including volume and negative signals on the same day. Coverage gaps share an event across topics for the same data kind. A registered delivery starts a three-day cooldown for its group.
+
+One trace under `alert-traces/` records each source/profile/day, its policy, the decision for every candidate, and the reason and evidence at every layer reached. Layers bypassed after a hold are recorded as `not_run`. A passing decision is available for the next validation step. The filter makes no approval or delivery decision. `AlertFilterStore.record_delivery` is the hook for a confirmed outbox receipt.
+
+Run batches in ascending WIB date order. If a check fails, retry from the first affected day so the filter uses a complete batch for that profile. Rerunning identical inputs keeps the stored decisions and event IDs. Use a fresh directory for a replay with changed thresholds or for jobs created before peak evidence was collected.

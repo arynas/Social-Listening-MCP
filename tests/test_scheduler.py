@@ -196,3 +196,43 @@ def test_lock_and_unavailable_profile_do_not_stop_other_jobs(plan, tmp_path):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert scheduler.run([when]) == Counter(failed=2, busy=1, checked=1)
     assert scheduler.run([when]) == Counter(failed=2, checked=1, skipped=1)
+
+
+def test_scheduler_filters_real_csv_candidates_once_per_profile_day(plan, tmp_path):
+    raw = yaml.safe_load(plan.read_text())
+    for profile in raw["profiles"]:
+        profile["alert_filter"] = {}
+    plan.write_text(yaml.safe_dump(raw))
+    root = tmp_path / "state"
+    when = at("2026-09-13T08:00:00+07:00")
+    scheduler = make_scheduler(plan, root)
+    assert scheduler.run([when]) == Counter(checked=4, alerts_passed=2, alerts_held=2)
+    assert make_scheduler(plan, root).run([when]) == Counter(skipped=4, alerts_passed=2, alerts_held=2)
+    traces = [read_json(path) for path in (root / "alert-traces").glob("*.json")]
+    assert {trace["source"] for trace in traces} == {"first", "second"}
+    for trace in traces:
+        assert trace["date"] == "2026-09-12" and trace["timezone"] == "Asia/Jakarta"
+        assert [entry["layers"]["economy"]["reason"] for entry in trace["decisions"]] == [
+            "within_budget", "merged_into_event",
+        ]
+        assert all(not entry["candidate"]["samples"] for entry in trace["decisions"])
+
+
+def test_alert_batch_waits_for_failed_daily_job_across_restarts(plan, tmp_path):
+    raw = yaml.safe_load(plan.read_text())
+    real_path = raw["sources"]["first"]["config"]
+    raw["sources"]["first"]["config"] = "missing.yaml"
+    for profile in raw["profiles"]:
+        profile["alert_filter"] = {}
+    plan.write_text(yaml.safe_dump(raw))
+    root = tmp_path / "state"
+    # Both ticks precede the weekly run. Each profile has two due daily checks per tick.
+    ticks = [at("2026-09-13T07:00:00+07:00"), at("2026-09-14T07:00:00+07:00")]
+    assert make_scheduler(plan, root).run(ticks[:1])["failed"] == 2
+    raw["sources"]["first"]["config"] = real_path
+    plan.write_text(yaml.safe_dump(raw))
+    assert make_scheduler(plan, root).run(ticks[1:])["checked"] == 4
+    traces = [read_json(path) for path in (root / "alert-traces").glob("*.json")]
+    assert len(traces) == 2 and {trace["source"] for trace in traces} == {"second"}
+    resumed = make_scheduler(plan, root).run(ticks)
+    assert resumed == Counter(checked=2, skipped=6, alerts_passed=2, alerts_held=2)
