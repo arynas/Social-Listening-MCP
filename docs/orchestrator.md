@@ -61,7 +61,7 @@ python -m slmcp.final_review serve --db "$DB" --port 8771 --browser-url http://1
 
 In Open WebUI, add an MCP Streamable HTTP connection at `http://127.0.0.1:8771/mcp`. The Open WebUI backend must be able to reach that address and the browser must be able to reach the configured browser URL. Enable the `get_analyst_final_review` tool for the pilot model with native tool calling. Ask the model to look up the case ID returned by `publish`, then follow the link it returns. The tool looks up status. The page accepts **Approve report**, **Request changes**, or **Reject report**. Keep the pilot on loopback or a restricted tunnel. Its case IDs and review links grant access by possession, without a separate account on the review page. Share them only with intended reviewers.
 
-Approval records one simulated delivery receipt containing the approved version, bundle digest, and download hashes. Rejection closes the case. A change request requires a note and prevents approval until the operator prepares a replacement.
+Approval queues one simulated delivery in the [local SQLite outbox](scheduler.md#simulate-delivery). Its receipt contains the approved version, bundle digest, download hashes, simulation target and time. Rejection closes the case. A change request requires a note and prevents approval until the operator prepares a replacement.
 
 To revise, copy the case ID to `REVIEW_ID`. Use a new run folder. The analyst receives the stored change note, and the replacement goes through the same outline approval, S2 checks, and reviewer.
 
