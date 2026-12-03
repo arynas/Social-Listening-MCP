@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from slmcp.actions import execute_checked_action, local_action
 from slmcp.adapters.base import Adapter, QueryError, filter_posts
 from slmcp.adapters.csv_json import FileAdapter
 from slmcp.adapters.memory import MemoryAdapter
@@ -244,7 +245,17 @@ def daily_check(job, config, adapter, policy=None):
     return {**result, "total": data["total"], "warnings": data["must_tell_user"]}
 
 
-def weekly_report(job, config, adapter, folder, render, chat):
+def run_local_step(steps, kind, effect):
+    result, _ = execute_checked_action(
+        local_action(kind), checks_passed=False, approved=None,
+        record=lambda entry: steps.append({"stage": "action", "event": "action_checked", **entry}),
+        simulate=lambda _: effect(),
+    )
+    if result["decision"] != "allow":
+        raise ValueError(result["reason"])
+
+
+def weekly_report(job, config, adapter, folder, render, chat, steps):
     recorded = adapter.days_with_posts(job.start, job.end, job.kind)
     scope = job.payload()
     through = max((day.isoformat() for day in recorded or ()), default=None)
@@ -264,8 +275,8 @@ def weekly_report(job, config, adapter, folder, render, chat):
     report.mkdir()
     expected = deepcopy(inputs)
     draft_path = report / "report-inputs.json"
-    write_json(draft_path, inputs)
-    render(inputs, report)
+    run_local_step(steps, "save_draft", lambda: write_json(draft_path, inputs))
+    run_local_step(steps, "render_local_report", lambda: render(inputs, report))
     try:
         draft_json = draft_path.read_text(encoding="utf-8")
         draft = json.loads(draft_json)
@@ -283,6 +294,9 @@ def weekly_report(job, config, adapter, folder, render, chat):
     model, respond = chat(config)
     drafts = review_frozen_brief(evidence, respond, model)
     files.update(reviewed_artifacts(checks, drafts, evidence))
+    inputs_digest = hashlib.sha256(files["report-inputs.json"]).hexdigest()
+    validation_receipt = {**validation, "inputs_sha256": inputs_digest}
+    files["validation.json"] = json.dumps(validation_receipt, ensure_ascii=False).encode()
     for name, content in files.items():
         (report / name).write_bytes(content)
     artifacts = digests(folder, sorted(f"report/{name}" for name in files))
@@ -293,6 +307,7 @@ def weekly_report(job, config, adapter, folder, render, chat):
         "report_total": inputs["facts"]["total"],
         "artifacts": artifacts,
         "validation": validation,
+        "validation_required": True,
     }
 
 
@@ -313,6 +328,8 @@ def publish_report(folder, store, job, result):
         raise ValueError("The checked report changed after staging")
     files = {Path(name).name: (folder / name).read_bytes() for name in artifacts}
     scope = {**job.payload(), "query": json.loads(files["report-inputs.json"])["query"]}
+    if result.get("validation_required"):
+        scope["validation_required"] = True
     review = store.publish_checked_job(job.id, scope, files)
     if review["manifest"] != artifacts:
         raise ValueError("The registered version differs from the checked report")
@@ -353,6 +370,7 @@ class Scheduler:
         with TemporaryDirectory(prefix=".stage-", dir=self.root) as directory:
             folder = Path(directory) / job.id
             folder.mkdir(mode=0o700)
+            steps = [{"stage": "scheduler", "event": "input", **job.payload()}]
             if job.end > today:
                 result = {"state": "coverage_unavailable", "coverage": "outside_snapshot"}
                 if job.task == "weekly":
@@ -361,10 +379,9 @@ class Scheduler:
                 result = daily_check(job, config, adapter, self.policies.get((job.source, job.profile)))
             else:
                 render = self.renderer(self.sources[job.source])
-                result = weekly_report(job, config, adapter, folder, render, self.chat)
+                result = weekly_report(job, config, adapter, folder, render, self.chat, steps)
             result.update(job_id=job.id, job=job.payload())
             write_json(folder / "result.json", result)
-            steps = [{"stage": "scheduler", "event": "input", **job.payload()}]
             if "validation" in result:
                 steps.append({**result["validation"], "data_through": result.get("data_through")})
             steps.append({"stage": job.task, "event": "decision", **result})

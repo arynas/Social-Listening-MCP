@@ -1,6 +1,8 @@
 import fcntl
+import hashlib
 import json
 from collections import Counter
+from contextlib import closing
 from datetime import date, datetime, time
 from pathlib import Path
 
@@ -10,6 +12,7 @@ import yaml
 import slmcp.scheduler as scheduler_module
 from slmcp.adapters.memory import MemoryAdapter
 from slmcp.config import ConfigError, load_config
+from slmcp.final_review import PENDING, ReviewConflict
 from slmcp.orchestrator import read_json
 from slmcp.reviewer import report_summary
 from slmcp.scheduler import (
@@ -354,3 +357,43 @@ def test_weekly_interrupted_registration_rejects_changed_export(plan, tmp_path, 
     trace = read_json(folder / "trace.json")
     holds = [step for step in trace["steps"] if step.get("status") == "held"]
     assert len(holds) == 1 and holds[0]["issues"][0]["code"] == "artifact_integrity_mismatch"
+
+
+def test_scheduled_receipt_binds_validation_and_current_approval(plan, tmp_path):
+    scheduler = make_scheduler(plan, tmp_path / "state")
+    when = at("2026-09-14T08:00:00+07:00")
+    job = next(job for job in due_jobs(scheduler.profiles, when) if job.task == "weekly")
+    assert scheduler.run_job(job, when) == "awaiting_final_approval"
+    store = scheduler.review_store
+    report = store.get(review_id=job.id)
+    token = report["token"]
+    assert report["state"] == PENDING and report["receipt"] is None
+    assert store.action_trace(job.id)[0]["code"] == "approval_pending"
+    with closing(store.connect()) as conn:
+        files = dict(conn.execute("SELECT name, content FROM artifacts WHERE token=?", (token,)))
+    validated = json.loads(files["validation.json"])
+    assert validated["inputs_sha256"] == hashlib.sha256(files["report-inputs.json"]).hexdigest()
+    assert report["scope"]["validation_required"] is True
+    with pytest.raises(ReviewConflict, match="pass validation"):
+        store.publish_checked_job("missing-proof", report["scope"],
+                                  {name: data for name, data in files.items() if name != "validation.json"})
+    assert store.get(review_id="missing-proof") is None
+
+    with store.transaction() as conn:
+        conn.execute("UPDATE artifacts SET content=? WHERE token=? AND name='validation.json'",
+                     (b'{"status":"held"}', token))
+    with pytest.raises(ReviewConflict, match="checks must pass"):
+        store.decide(token, report["digest"], "approve", "")
+    assert store.get(review_id=job.id)["receipt"] is None
+    assert store.action_trace(job.id)[-1]["code"] == "checks_pending"
+
+    with store.transaction() as conn:
+        conn.execute("UPDATE artifacts SET content=? WHERE token=? AND name='validation.json'",
+                     (files["validation.json"], token))
+    approved = store.decide(token, report["digest"], "approve", "")
+    assert approved["receipt"]["mode"] == "simulation"
+    assert store.decide(token, report["digest"], "approve", "")["receipt"] == approved["receipt"]
+    local = read_json(scheduler.root / "jobs" / job.id / "trace.json")
+    actions = [entry for entry in local["steps"] if entry["stage"] == "action"]
+    assert [entry["kind"] for entry in actions] == ["save_draft", "render_local_report"]
+    assert all(entry["classification"] == "reversible" and entry["decision"] == "allow" for entry in actions)

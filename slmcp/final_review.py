@@ -61,6 +61,30 @@ class ReviewConflict(PilotError):
     """This action conflicts with the current decision or report version."""
 
 
+def artifact_manifest(files):
+    return {f"report/{name}": hashlib.sha256(content).hexdigest() for name, content in files.items()}
+
+
+def passed_review_checks(files, scope):
+    if not set(FILES) <= files.keys():
+        return False
+    try:
+        checks = json.loads(files["check_report.json"])
+        review = json.loads(files["review.json"])
+        if (checks["status"] != "pass" or checks["issues"] != [] or review["status"] != "pass"
+                or review["findings"] != [] or review["s2_checks"] != checks
+                or review["analysis_reviewed"] is not True):
+            return False
+        if scope.get("validation_required") or "validation.json" in files:
+            validation = json.loads(files["validation.json"])
+            inputs_digest = hashlib.sha256(files["report-inputs.json"]).hexdigest()
+            return (validation["status"] == "pass" and validation["issues"] == []
+                    and validation["inputs_sha256"] == inputs_digest)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
 def checked_bundle(folder):
     trace = read_json(folder / "trace.json")
     decision = trace["steps"][-1]
@@ -73,14 +97,12 @@ def checked_bundle(folder):
         files["analysis.md"] = (folder / "report" / "analysis.md").read_bytes()
         if files["analysis.md"] != brief_markdown(analysis).encode():
             raise PilotError("The cited brief differs from the reviewed analysis")
-    manifest = {f"report/{name}": hashlib.sha256(content).hexdigest() for name, content in files.items()}
+    manifest = artifact_manifest(files)
     if manifest != decision.get("artifacts"):
         raise PilotError("The report files differ from the reviewed artifacts")
-    checks, reviewer, inputs = (json.loads(files[name]) for name in
-                                ("check_report.json", "review.json", "report-inputs.json"))
-    if (checks["status"] != "pass" or checks["issues"] or reviewer["status"] != "pass"
-            or reviewer["findings"] or reviewer["s2_checks"] != checks or not reviewer["analysis_reviewed"]):
+    if not passed_review_checks(files, {}):
         raise PilotError("The report has unresolved checks or reviewer findings")
+    inputs = json.loads(files["report-inputs.json"])
     query = inputs["query"]
     if (inputs["request"] != trace["request"] or query["snapshot"] != trace["snapshot"]
             or query["timezone"] != trace["timezone"]):
@@ -156,7 +178,9 @@ class FinalReviews:
 
     def publish_checked_job(self, report_id, scope, files):
         """Atomically publish the first reviewed bundle for a protected report job."""
-        manifest = {f"report/{name}": hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        if not passed_review_checks(files, scope):
+            raise ReviewConflict("The report must pass validation and review before registration")
+        manifest = artifact_manifest(files)
         encoded_manifest = json.dumps(manifest, sort_keys=True)
         digest = hashlib.sha256(encoded_manifest.encode()).hexdigest()
         with self.transaction() as conn:
@@ -167,7 +191,8 @@ class FinalReviews:
                          (report_id, json.dumps(scope, sort_keys=True), PENDING))
             report = self._save_version(conn, report_id, 1, report_id, files, digest, encoded_manifest)
             action = delivery_action(report["version"], report["digest"])
-            result = check_action(action, checks_passed=True)
+            result = check_action(action, checks_passed=True,
+                                  current={"version": report["version"], "digest": report["digest"]})
             self.event(conn, report_id, 1, "action_checked",
                        json.dumps(action_event(action, result, checks_passed=True), sort_keys=True))
             return report
@@ -218,11 +243,17 @@ class FinalReviews:
 
         if digest == report["digest"] and report["state"] == "approved":
             return report, None
+        files = dict(conn.execute("SELECT name, content FROM artifacts WHERE token = ?", (report["token"],)))
+        manifest = artifact_manifest(files)
+        current = {"version": report["current"], "digest": report["digest"]}
+        checks_passed = (manifest == report["manifest"] and passed_review_checks(files, report["scope"])
+                         and hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+                         == report["digest"])
         if report["state"] != PENDING:
             reason = ("The submitted digest differs from the reviewed version" if digest != report["digest"]
                       else "This version can no longer be approved or changed")
             result = action_decision("block", "review_closed", reason)
-            record(action_event(action, result, checks_passed=True))
+            record(action_event(action, result, checks_passed=checks_passed))
             return None, reason
 
         def simulate(result):
@@ -236,11 +267,10 @@ class FinalReviews:
                          (note, json.dumps(receipt), review_id))
             return self.lookup(conn, "v.token = ?", report["token"])
 
-        # Publish stores only checked versions. The pending case and this human submission
-        # are evaluated under the same transaction as the receipt.
-        approved = {"version": version, "digest": report["digest"]}
-        result, updated = execute_checked_action(action, checks_passed=True, approved=approved,
-                                                 record=record, simulate=simulate)
+        # The human submission, current version check, and receipt share one transaction.
+        approved = delivery_action(version, report["digest"])
+        result, updated = execute_checked_action(action, checks_passed=checks_passed, approved=approved,
+                                                 current=current, record=record, simulate=simulate)
         if updated is not None:
             return updated, None
         if digest != report["digest"]:

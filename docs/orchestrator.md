@@ -153,10 +153,17 @@ individual verdicts. Confirm a report defect on a legacy run with `--recheck`.
 
 ## Check actions before execution
 
-Only a simulated local receipt has an executor. The action checker verifies the action kind, local
-target, single-report scope, verified checks, and current human approval. Pending report checks or
-approval defer execution. Record deletion and proposed code execution are blocked. External delivery
-is escalated for a separate scope review and has no executor. A report approval alone cannot release it.
+The action checker classifies delivery, publication, and deletion as irreversible actions. Before a
+simulation can run, the checker requires passing validation, the current version and digest, and human
+approval for that version. Publication and single-record deletion also require approval for their
+exact action kind, target, and scope. Bulk deletion and proposed code execution are blocked. External
+delivery is escalated for a separate scope review. Publication and deletion targets are local
+simulations. The final review service runs the local delivery receipt only.
+
+Saving a draft, rendering a local report, and writing a trace are reversible local actions. Their
+action checks record this classification before the local work starts. Scheduled reports carry their
+validation decision with the checked files. Final approval verifies the stored artifacts and their
+manifest again before recording a receipt.
 
 The final review service records the policy decision and its reason before recording a local receipt.
 Policy denials persist even if the browser submission returns HTTP 409. Review and delivery state
