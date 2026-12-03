@@ -22,6 +22,7 @@ from slmcp.adapters.base import Adapter, QueryError, filter_posts
 from slmcp.adapters.csv_json import FileAdapter
 from slmcp.adapters.memory import MemoryAdapter
 from slmcp.alert_filter import AlertFilterStore, AlertPolicy, load_alert_policy, measure_peak, stable_id
+from slmcp.alert_review import AlertReviews
 from slmcp.analyst import openai_analyst
 from slmcp.config import ConfigError, build_adapter, load_config
 from slmcp.draft_validation import alert_evidence, decision, source_check, validate_alert, validate_report
@@ -336,12 +337,13 @@ def publish_report(folder, store, job, result):
 
 
 class Scheduler:
-    def __init__(self, root, sources, profiles, renderer, chat, *, alert_draft=None):
+    def __init__(self, root, sources, profiles, renderer, chat, *, alert_draft=None, alert_reviews=None):
         root = root.resolve()
         self.root = root
         self.sources, self.profiles = sources, profiles
         self.renderer, self.chat = renderer, chat
         self.alert_draft = alert_draft
+        self.alert_reviews = alert_reviews
         self.adapters = {}
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         for directory in ("jobs", "locks", "failures"):
@@ -437,11 +439,11 @@ class Scheduler:
         draft = self.alert_draft(deepcopy(expected)) if self.alert_draft else expected
         validation = validate_alert(draft, expected, {**result, "data_through": data_through})
         trace = {"candidate_id": row["id"], "event_id": row["event_id"], "job_id": row["job_id"],
-                 "scope": scope, "data_through": data_through, **validation}
+                 "scope": scope, "data_through": data_through, "coverage": result["coverage"], **validation}
         if validation["status"] == "pass":
             trace.update(approval_draft=draft, draft_sha256=stable_id(draft))
         write_json(self.root / "alert-validation" / f"{row['id']}.json", trace)
-        return validation["status"]
+        return trace
 
     def filter_day(self, jobs, counts, blocked):
         if not self.policies:
@@ -477,8 +479,23 @@ class Scheduler:
             counts.update("alerts_passed" if row["state"] == "pass" else "alerts_held" for row in decisions)
             for row in decisions:
                 if row["state"] == "pass":
-                    status = self.validate_filtered_alert(row, results[row["job_id"]])
-                    counts["alert_drafts_ready" if status == "pass" else "alert_drafts_held"] += 1
+                    trace = self.validate_filtered_alert(row, results[row["job_id"]])
+                    passed = trace["status"] == "pass"
+                    counts["alert_drafts_ready" if passed else "alert_drafts_held"] += 1
+                    if passed and self.alert_reviews is not None:
+                        try:
+                            def copy_chat(messages, source=scope[0]):
+                                return self.chat(self.adapter_for(source)[0])[1](messages)
+
+                            self.alert_reviews.stage(trace, copy_chat)
+                        except Exception as error:
+                            # Provider errors may contain private configuration or response contents.
+                            failure = {"stage": "alert_review", "error_type": type(error).__name__}
+                            write_json(self.root / "alert-validation" / f"{row['id']}.json",
+                                       {**trace, "review_queue_failure": failure})
+                            counts["alert_queue_failed"] += 1
+                        else:
+                            counts["alert_queue_ready"] += 1
 
     def run(self, ticks):
         counts, blocked = Counter(), set()
@@ -500,7 +517,10 @@ def replay_chat(path):
         raise ConfigError("Replay response file must contain findings and verdicts")
 
     def reply(messages):
-        kind = "verdicts" if "findings" in json.loads(messages[1]["content"]) else "findings"
+        payload = json.loads(messages[1]["content"])
+        if set(payload) == {"0", "1"}:
+            return '{"choice":0}'
+        kind = "verdicts" if "findings" in payload else "findings"
         return json.dumps({kind: replies[kind]}, ensure_ascii=False)
 
     return lambda _: ("Replay fixture", reply)
@@ -515,6 +535,7 @@ def main(argv=None):
     parser.add_argument(
         "--report-python", default=sys.executable, help="Python environment with llm-report-kit"
     )
+    parser.add_argument("--alert-review", action="store_true", help="stage checked alerts for human review")
     parser.add_argument(
         "--report-script",
         type=Path,
@@ -550,12 +571,15 @@ def main(argv=None):
         def renderer(source):
             return ReportRenderer(script, python, source.credit_name, source.credit_url)
 
-        scheduler = Scheduler(args.output, sources, profiles, renderer, chat)
+        if args.alert_review:
+            args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
+        alert_reviews = AlertReviews(args.output / "alerts.sqlite3") if args.alert_review else None
+        scheduler = Scheduler(args.output, sources, profiles, renderer, chat, alert_reviews=alert_reviews)
         counts = scheduler.run(ticks)
     except (ConfigError, ValueError, OSError) as error:
         parser.error(str(error))
     print(json.dumps(dict(counts), sort_keys=True))
-    return int(bool(counts["failed"]))
+    return int(bool(counts["failed"] or counts["alert_queue_failed"]))
 
 
 if __name__ == "__main__":

@@ -180,9 +180,13 @@ def analyst_sources(evidence):
                                      for story in facts["top_stories"]]}
 
 
-def parse_findings(text, sources, *, field="findings", minimum=1, maximum=3):
+def parse_model_json(text):
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
-    body = json.loads(text)
+    return json.loads(text)
+
+
+def parse_findings(text, sources, *, field="findings", minimum=1, maximum=3):
+    body = parse_model_json(text)
     findings = body.get(field) if isinstance(body, dict) else None
     if not isinstance(findings, list) or not minimum <= len(findings) <= maximum:
         raise PilotError(f"The analyst must return {minimum} to {maximum} entries for {field}")

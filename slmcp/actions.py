@@ -6,6 +6,7 @@ DELIVERY = "simulate_report_delivery"
 TARGET = "local_receipt"
 IRREVERSIBLE = {
     DELIVERY: (TARGET, "report_count"),
+    "simulate_alert_delivery": ("local_alert_outbox", "alert_count"),
     "publish_report": ("local_publication", "report_count"),
     "delete_records": ("fixtures", "record_count"),
 }
@@ -156,7 +157,8 @@ def action_event(action, result, *, checks_passed):
         "target": target if isinstance(target, str) and target in TARGETS else "unknown",
         "scope": {
             field: count
-            for field in ("report_count", "recipient_count", "record_count", "draft_count", "trace_count")
+            for field in ("report_count", "recipient_count", "record_count", "draft_count", "trace_count",
+                          "alert_count")
             if (count := scope_count(scope, field)) is not None
         },
         "version": version if type(version) is int else None,
