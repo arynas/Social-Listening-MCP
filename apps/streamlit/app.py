@@ -28,6 +28,9 @@ from sources import SourceConfigError, load_sources, unlock_sources, visible_sou
 from streamlit.components.v1 import html as frame_html
 from theme import ThemeError, header_html, load_theme, welcome_html
 
+from slmcp.analyst import PilotError
+from slmcp.orchestrator import review_frozen_brief
+
 SHORTCUTS = {
     "Tanya data": ("Social Listening",
                    "Berapa jumlah berita tentang banjir dari 1 sampai 14 Oktober 2026, "
@@ -205,9 +208,70 @@ def show_private_report(report_id):
                         st.error("Berkas tidak tersedia untuk sesi ini.")
                     else:
                         frame_html(attachment_html(filename, data), height=44)
+        show_private_final_review(report_id)
     else:
         st.info("Sedang diproses.")
         st.button("Cek status laporan")
+
+
+def show_private_final_review(report_id):
+    st.subheader("Persetujuan final")
+    try:
+        view = report_request(source.mcp_url, report_id, private_headers, final_review=True)
+    except ACCESS_ERRORS:
+        st.error("Review final tidak tersedia untuk sesi ini.")
+        return
+    state = view["state"]
+    receipt = view.get("receipt")
+    if receipt:
+        st.success(f"Versi {receipt['version']} disetujui. Tanda terima simulasi tercatat.")
+        st.caption(receipt["at"])
+    else:
+        st.info("Pengiriman simulasi tertahan.")
+    if state == "review_required":
+        if st.button("Jalankan review final", type="primary"):
+            try:
+                chat = openai_chat(profile)
+
+                def review_chat(messages):
+                    content = chat(messages, []).get("content")
+                    if not isinstance(content, str) or not content.strip():
+                        raise PilotError("Model tidak mengembalikan teks review.")
+                    return content
+
+                with st.spinner("Menganalisis dan memeriksa laporan …"):
+                    drafts = review_frozen_brief(view["evidence"], review_chat, profile.model)
+                    report_request(source.mcp_url, report_id, private_headers, final_review=True, decision={
+                        "operation": "publish", "fingerprint": view["fingerprint"], "drafts": drafts,
+                    })
+            except AgentError as error:
+                st.error(str(error))
+            except ACCESS_ERRORS:
+                st.error("Review belum lulus atau versi laporan berubah. Pengiriman tetap tertahan.")
+            else:
+                st.rerun()
+        return
+    brief = view["analysis"]
+    st.caption(f"Versi {view['version']} · {brief['model'] or 'Catatan cakupan data'}")
+    st.code(view["digest"], language=None)
+    for finding in brief["findings"]:
+        st.text(f"{finding['text']} [{', '.join(finding['evidence'])}]")
+    if state == "rejected":
+        st.warning("Versi ini ditolak. Buat laporan baru untuk mengajukan review kembali.")
+    if state != "awaiting_final_approval":
+        return
+    approve, reject = st.columns(2)
+    choices = ((approve, "Setujui final", "approve"), (reject, "Tolak final", "reject"))
+    for column, label, operation in choices:
+        if column.button(label, key=f"{report_id}:{view['digest']}:{operation}"):
+            try:
+                report_request(source.mcp_url, report_id, private_headers, final_review=True, decision={
+                    "operation": operation, "version": view["version"], "digest": view["digest"],
+                })
+            except ACCESS_ERRORS:
+                st.error("Keputusan tidak dapat dicatat untuk versi ini. Muat ulang status laporan.")
+            else:
+                st.rerun()
 
 
 def show_review_card(step):

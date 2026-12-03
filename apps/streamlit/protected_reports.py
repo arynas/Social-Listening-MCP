@@ -13,15 +13,18 @@ def report_headers(key, owner):
     return {REPORT_TOKEN: key, REPORT_OWNER: owner}
 
 
-def report_request(mcp_url, report_id, headers, *, approve=False, retry=False, filename=None):
+def report_request(mcp_url, report_id, headers, *, approve=False, retry=False, filename=None,
+                   final_review=False, decision=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]{32}", report_id or ""):
         raise ValueError("Invalid report identifier.")
     if filename is not None and filename not in FORMATS:
         raise ValueError("Invalid report format.")
     parts = urlsplit(mcp_url)
-    url = f"{parts.scheme}://{parts.netloc}/reports/{report_id}/{filename or 'approval'}"
+    resource = "final-review" if final_review else filename or "approval"
+    url = f"{parts.scheme}://{parts.netloc}/reports/{report_id}/{resource}"
     with Client(headers=headers, timeout=20, trust_env=False, follow_redirects=False) as http:
-        response = http.request("POST" if approve else "GET", url, params={"retry": "1"} if retry else None)
+        response = http.request("POST" if approve or decision is not None else "GET", url,
+                                params={"retry": "1"} if retry else None, json=decision)
         response.raise_for_status()
         return response.content if filename else response.json()
 

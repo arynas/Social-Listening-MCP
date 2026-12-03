@@ -197,7 +197,7 @@ def parse_findings(text, sources, *, field="findings", minimum=1, maximum=3):
     return findings
 
 
-def make_brief(evidence, chat, model, *, feedback=None, change_note=None):
+def make_brief(evidence, chat, model, *, feedback=None, change_note=None, instructions=None):
     sources = analyst_sources(evidence)
     if not evidence["data_available"]:
         return {"status": "abstained", "model": None, "attempts": 0, "findings": [
@@ -206,6 +206,8 @@ def make_brief(evidence, chat, model, *, feedback=None, change_note=None):
     context = evidence.get("context")
     available = usable_sources(context) if context else {}
     prompt, payload = PILOT_SYSTEM, sources
+    if instructions:
+        prompt += "\n" + instructions
     if available:
         prompt += "\n" + CONTEXT_SYSTEM
         payload = {"snapshot_evidence": sources, "context_evidence": available,

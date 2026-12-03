@@ -25,6 +25,7 @@ from slmcp.adapters.base import QueryError, parse_day
 from slmcp.compare import compare_keywords
 from slmcp.compare import fit as fit_comparison
 from slmcp.config import build_adapter, load_config
+from slmcp.protected_review import add_protected_review
 from slmcp.recap import fit as fit_recap
 from slmcp.recap import from_config, news_recap, resolve_period, social_recap
 from slmcp.report import build_report_inputs, freeze_report_inputs
@@ -291,6 +292,8 @@ def add_report_tools(server, adapter, config, jobs, snapshot):
             return compact({"error": "Report access denied"})
         return compact(jobs.status(report_id, owner=owner))
 
+    if jobs.protected:
+        add_protected_review(server, jobs)
     add_report_routes(server, jobs)
 
 
