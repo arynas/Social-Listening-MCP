@@ -13,19 +13,16 @@ from slmcp.report_jobs import FORMATS, HEADERS
 from slmcp.reviewer import assess_analysis, report_summary
 
 
-def checked_job(root, job):
-    directory = root / job["id"]
-    inputs = json.loads(job["inputs"])
+def checked_report(directory, inputs_json):
+    """Read checked exports and prepare the same aggregate evidence for either review entry point."""
+    inputs = json.loads(inputs_json)
     files = {name: (directory / name).read_bytes() for name in (*FORMATS, "check_report.json")}
     checks = json.loads(files["check_report.json"])
     if (not isinstance(checks, dict) or checks.get("status") != "pass" or checks.get("issues") != []
             or checks.get("expected") != report_summary(inputs)
             or not files["report.pptx"].startswith(b"PK") or not files["report.pdf"].startswith(b"%PDF-")):
         raise ReviewConflict("The report exports must pass the checker before final review")
-    files["report-inputs.json"] = job["inputs"].encode()
-    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
-    # Include the job ID so an analysis result from another job cannot be submitted here.
-    fingerprint = hashlib.sha256(json.dumps([job["id"], hashes], sort_keys=True).encode()).hexdigest()
+    files["report-inputs.json"] = inputs_json.encode()
     if inputs["query"].get("source") == "social":
         evidence = {"source": "social", "facts": inputs["facts"]}
     else:
@@ -33,6 +30,14 @@ def checked_job(root, job):
         if inputs["data_available"]:
             evidence["facts"]["top_stories"] = []
     evidence.update(data_available=inputs["data_available"], warnings=inputs["warnings"])
+    return files, checks, inputs, evidence
+
+
+def checked_job(root, job):
+    files, checks, inputs, evidence = checked_report(root / job["id"], job["inputs"])
+    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    # Include the job ID so an analysis result from another job cannot be submitted here.
+    fingerprint = hashlib.sha256(json.dumps([job["id"], hashes], sort_keys=True).encode()).hexdigest()
     return files, checks, inputs, evidence, fingerprint
 
 
@@ -61,6 +66,14 @@ def validated_drafts(drafts, evidence):
     return validated
 
 
+def reviewed_artifacts(checks, drafts, evidence):
+    drafts = validated_drafts(drafts, evidence)
+    review = {"status": "pass", "findings": [], "analysis_reviewed": True,
+              "s2_checks": checks, "drafts": drafts}
+    return {name: json.dumps(data, ensure_ascii=False, sort_keys=True).encode()
+            for name, data in (("analysis.json", drafts[-1]["brief"]), ("review.json", review))}
+
+
 def review_job(root, store, job, decision=None):
     report = store.get(review_id=job["id"])
     operation = decision.get("operation") if decision is not None else None
@@ -82,11 +95,7 @@ def review_job(root, store, job, decision=None):
             raise PilotError("Select a final review operation")
         if decision.get("fingerprint") != fingerprint:
             raise ReviewConflict("The checked report changed before review")
-        drafts = validated_drafts(decision.get("drafts"), evidence)
-        review = {"status": "pass", "findings": [], "analysis_reviewed": True, "s2_checks": checks,
-                  "drafts": drafts}
-        for name, data in (("analysis.json", drafts[-1]["brief"]), ("review.json", review)):
-            files[name] = json.dumps(data, ensure_ascii=False, sort_keys=True).encode()
+        files.update(reviewed_artifacts(checks, decision.get("drafts"), evidence))
         report = store.publish_checked_job(job["id"], inputs["query"], files)
     elif decision is not None:
         raise PilotError("Select a final review operation")
