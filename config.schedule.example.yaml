@@ -16,6 +16,10 @@ profiles:
     kinds: [news]
     daily_at: "07:00"
     weekly_at: "08:00"
+    alert_filter:
+      min_distinct_sources: 2
+      excluded_context:
+        ott: [tottenham]
   - name: demo
     source: riverwatch-csv
     topics: [krakatau, jalur sepeda]
@@ -23,3 +27,4 @@ profiles:
     kinds: [social]
     daily_at: "07:00"
     weekly_at: "08:00"
+    alert_filter: {}
