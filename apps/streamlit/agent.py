@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from httpx2 import AsyncClient
+from httpx2 import AsyncClient, Timeout
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -22,6 +22,7 @@ DATA_TOOLS = ("news_recap", "compare_keywords", "entity_trend", "detect_spikes",
 REPORT_TOOLS = ("build_report", "report_status")
 REVIEW_TOOL = "get_analyst_final_review"
 MAX_STEPS = 6
+MCP_READ_TIMEOUT_SECONDS = 120
 
 # Tool groups as they appear in the chat's Tools menu: label -> (server, tool names).
 TOOL_GROUPS = {
@@ -151,9 +152,12 @@ async def _call_tool(url, name, arguments, *, headers=None):
     async with AsyncExitStack() as stack:
         client = None
         if headers:
-            client = await stack.enter_async_context(AsyncClient(headers=headers, trust_env=False))
+            timeout = Timeout(MCP_READ_TIMEOUT_SECONDS, connect=5)
+            client = await stack.enter_async_context(
+                AsyncClient(headers=headers, trust_env=False, timeout=timeout),
+            )
         read, write = await stack.enter_async_context(streamable_http_client(url, http_client=client))
-        async with ClientSession(read, write, read_timeout_seconds=120) as session:
+        async with ClientSession(read, write, read_timeout_seconds=MCP_READ_TIMEOUT_SECONDS) as session:
             await session.initialize()
             reply = await session.call_tool(name, arguments)
     text = "\n".join(part.text for part in reply.content if getattr(part, "type", "") == "text")
