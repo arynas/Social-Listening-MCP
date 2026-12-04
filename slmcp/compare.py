@@ -17,7 +17,7 @@ from collections import Counter
 from datetime import datetime
 from itertools import combinations
 
-from slmcp.adapters.base import QueryError, parse_day
+from slmcp.adapters.base import QueryError, news_text_note, news_text_of, parse_day
 from slmcp.recap import (
     WEEKDAYS_ID,
     data_range,
@@ -66,7 +66,7 @@ def ratio(a, b, digits=2):
 
 
 def compare(found, start, end, today, coverage=None, sentiment_labels=None, kind="news", unit="auto",
-            max_tokens=MAX_TOKENS):
+            max_tokens=MAX_TOKENS, *, news_text="headline"):
     """The comparison for posts already found per keyword ({keyword: [Post]}, in the asked order).
     Pure: no I/O, no clock."""
     start, end, today = parse_day(start, "start"), parse_day(end, "end"), parse_day(today, "today")
@@ -122,12 +122,12 @@ def compare(found, start, end, today, coverage=None, sentiment_labels=None, kind
         "overlap": overlap,
         "trend": {"unit": unit, "labels": labels, "counts": series},
     }
-    out["data_warnings"] = warnings(per, overlap, coverage, sentiment_labels, kind, start, end)
+    out["data_warnings"] = warnings(per, overlap, coverage, sentiment_labels, kind, start, end, news_text)
     out = {"must_tell_user": must_tell_user(out["data_warnings"]), **out}
     return fit(out, max_tokens)
 
 
-def warnings(per, overlap, coverage, sentiment_labels, kind, start, end):
+def warnings(per, overlap, coverage, sentiment_labels, kind, start, end, news_text="headline"):
     out = []
     for e in per:
         if not e["total"]:
@@ -148,7 +148,7 @@ def warnings(per, overlap, coverage, sentiment_labels, kind, start, end):
     if unlabelled:
         out.append(f"{unlabelled} matching posts have no sentiment label (counted as unlabelled)")
     if kind == "news":
-        out.append("source is news headlines only (no article text, no social media)")
+        out.append(news_text_note(news_text))
     return out
 
 
@@ -204,7 +204,8 @@ def compare_keywords(adapter, keywords, start_date=None, end_date=None, today=No
         found = {k: [p for p in adapter.search(k, start, end, today=today) if pick(p)] for k in names}
     except QueryError as e:
         return {"error": str(e), "today": today.isoformat(), "today_weekday": WEEKDAYS_ID[today.weekday()]}
-    out = compare(found, start, end, today, coverage, sentiment_labels, kind, unit)
+    out = compare(found, start, end, today, coverage, sentiment_labels, kind, unit,
+                  news_text=news_text_of(adapter))
     out = {"must_tell_user": out.pop("must_tell_user"), "data_available": True, **out}
     if word:
         out["period"] = word
