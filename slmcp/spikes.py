@@ -21,7 +21,7 @@ import re
 from collections import Counter
 from datetime import datetime, time, timedelta
 
-from slmcp.adapters.base import QueryError, parse_day
+from slmcp.adapters.base import QueryError, news_text_note, news_text_of, parse_day
 from slmcp.recap import (
     WEEKDAYS_ID,
     data_range,
@@ -148,7 +148,7 @@ def _entry(label, slot_posts, s, negative_count=None):
 
 
 def spikes(posts, keyword, start, end, today, baseline_start=None, coverage=None, sentiment_labels=None,
-           kind="news", unit="auto", settings=None, *, missing_days=()):
+           kind="news", unit="auto", settings=None, *, missing_days=(), news_text="headline"):
     """Spike report for posts already filtered by keyword, from baseline_start (or start) to end.
     Pure: no I/O, no clock. settings: dict with window_days, window_hours, z_threshold, min_count."""
     cfg = {**DEFAULTS, **(settings or {})}
@@ -214,7 +214,7 @@ def spikes(posts, keyword, start, end, today, baseline_start=None, coverage=None
     scored_idx = {s["index"] for s in scored}
     unscored = [labels[i] for i in range(first, len(labels)) if i not in scored_idx]
     out["data_warnings"] = warnings(in_range, scored, shortest, window, unit, coverage, sentiment_labels,
-                                    kind, bool(negative), unscored, missing_days)
+                                    kind, bool(negative), unscored, missing_days, news_text)
     if missing_days and not scored:
         out.update(spike_count=None, spike_points=None)
         if labelled:
@@ -224,7 +224,7 @@ def spikes(posts, keyword, start, end, today, baseline_start=None, coverage=None
 
 
 def warnings(in_range, scored, shortest, window, unit, coverage, sentiment_labels, kind, negative_shown,
-             unscored=(), missing_days=()):
+             unscored=(), missing_days=(), news_text="headline"):
     out = []
     if missing_days:
         out.append(f"the source has no stored posts on {show_missing_days(missing_days)} (WIB); "
@@ -249,7 +249,7 @@ def warnings(in_range, scored, shortest, window, unit, coverage, sentiment_label
         out.append("negative spikes use rough model sentiment labels (63% agreement with a person, "
                    "kappa 0.44); treat them as an estimate")
     if kind == "news":
-        out.append("source is news headlines only (no article text, no social media)")
+        out.append(news_text_note(news_text))
     out.append("a spike is a statistical signal, not proof of an event; check the sample headlines")
     return out
 
@@ -305,7 +305,7 @@ def detect_spikes(adapter, keyword, start_date=None, end_date=None, today=None, 
     except QueryError as e:
         return {"error": str(e), "today": today.isoformat(), "today_weekday": WEEKDAYS_ID[today.weekday()]}
     out = spikes(found, keyword, start, end, today, baseline_start, coverage, sentiment_labels, kind, chosen,
-                 cfg, missing_days=gaps)
+                 cfg, missing_days=gaps, news_text=news_text_of(adapter))
     out = {"must_tell_user": out.pop("must_tell_user"), "data_available": True, **out}
     if word:
         out["period"] = word

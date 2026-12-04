@@ -14,6 +14,10 @@ Two helpers in `slmcp/adapters/base.py` make this easy:
 
 The base class `Adapter` (in `slmcp/adapters/base.py`) checks the request and sorts the result, so an adapter only has to find the matching posts.
 
+An adapter declares what the text of a news post holds with the class attribute `news_text`: `"headline"`
+(the default, title only) or `"full"` (article text). The news warning in every news tool follows it, so a
+full-text source is not described as headlines only. Other values are refused.
+
 An adapter can also implement `days_with_posts(start, end, source)` for spike and trend comparisons.
 Return the set of inclusive WIB dates with stored posts for `news` or `social`, regardless of the search
 keyword. An empty set means the interval has no recorded days. The default `None` leaves the existing

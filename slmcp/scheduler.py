@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from slmcp.actions import execute_checked_action, local_action
-from slmcp.adapters.base import Adapter, QueryError, filter_posts
+from slmcp.adapters.base import Adapter, QueryError, filter_posts, news_text_of
 from slmcp.adapters.csv_json import FileAdapter
 from slmcp.adapters.memory import MemoryAdapter
 from slmcp.alert_filter import AlertFilterStore, AlertPolicy, load_alert_policy, measure_peak, stable_id
@@ -186,6 +186,7 @@ class ScheduledFile(Adapter):
 
     def __init__(self, adapter):
         self.max_days = adapter.max_days
+        self.news_text = news_text_of(adapter)
         self.rows = defaultdict(list)
         self.recorded = {"news": set(), "social": set()}
         for post in adapter.posts:

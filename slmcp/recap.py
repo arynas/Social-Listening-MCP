@@ -14,7 +14,7 @@ import json
 from collections import Counter
 from datetime import datetime, timedelta
 
-from slmcp.adapters.base import QueryError, parse_day
+from slmcp.adapters.base import QueryError, news_text_note, news_text_of, parse_day
 from slmcp.schema import WIB
 
 SENTIMENTS = ("positive", "negative", "neutral", "unlabelled")
@@ -229,7 +229,7 @@ def show_missing_days(days):
     return shown + (f" and {len(days) - 5} more" if len(days) > 5 else "")
 
 
-def warnings(posts, start, end, today, coverage, sentiment_labels, kind):
+def warnings(posts, start, end, today, coverage, sentiment_labels, kind, news_text="headline"):
     out = []
     if not posts:
         out.append("no posts found for this keyword and date range")
@@ -249,7 +249,7 @@ def warnings(posts, start, end, today, coverage, sentiment_labels, kind):
     if unlabelled:
         out.append(f"{unlabelled} posts have no sentiment label (counted as unlabelled)")
     if kind == "news":
-        out.append("source is news headlines only (no article text, no social media)")
+        out.append(news_text_note(news_text))
     if kind == "social" and coverage and not posts:
         out.append("this data may have no social media posts; social results need a social data source")
     return out
@@ -261,7 +261,7 @@ def must_tell_user(data_warnings):
 
 
 def recap(posts, keyword, start, end, today, coverage=None, sentiment_labels=None, kind="news",
-          max_tokens=MAX_TOKENS):
+          max_tokens=MAX_TOKENS, *, news_text="headline"):
     """The full summary for posts already filtered by keyword and range. Pure: no I/O, no clock."""
     start, end, today = parse_day(start, "start"), parse_day(end, "end"), parse_day(today, "today")
     social = kind == "social"
@@ -278,7 +278,7 @@ def recap(posts, keyword, start, end, today, coverage=None, sentiment_labels=Non
     if social:
         out["top_posts"] = samples(posts, TOP_N, by_engagement=True)
     out["samples"] = samples(posts, MAX_SAMPLES, by_engagement=social)
-    out["data_warnings"] = warnings(posts, start, end, today, coverage, sentiment_labels, kind)
+    out["data_warnings"] = warnings(posts, start, end, today, coverage, sentiment_labels, kind, news_text)
     # must_tell_user goes first, so a model reading the result sees it before the numbers
     out = {"must_tell_user": must_tell_user(out["data_warnings"]), **out}
     return fit(out, max_tokens)
@@ -327,7 +327,8 @@ def _run(adapter, keyword, start_date, end_date, today, sentiment_labels, kind, 
         found = [p for p in adapter.search(keyword, start, end, today=today) if pick(p)]
     except QueryError as e:
         return {"error": str(e), "today": today.isoformat(), "today_weekday": WEEKDAYS_ID[today.weekday()]}
-    out = recap(found, keyword, start, end, today, coverage, sentiment_labels, kind)
+    out = recap(found, keyword, start, end, today, coverage, sentiment_labels, kind,
+                news_text=news_text_of(adapter))
     out = {"must_tell_user": out.pop("must_tell_user"), "data_available": True, **out}
     if word:
         out["period"] = word

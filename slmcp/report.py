@@ -4,7 +4,7 @@ import json
 from dataclasses import replace
 from datetime import datetime, timedelta
 
-from slmcp.adapters.base import Adapter, QueryError, check_query, filter_posts, parse_day
+from slmcp.adapters.base import Adapter, QueryError, check_query, filter_posts, news_text_of, parse_day
 from slmcp.config import ConfigError, build_adapter, load_config
 from slmcp.recap import from_config as recap_config
 from slmcp.recap import news_recap
@@ -15,9 +15,10 @@ from slmcp.trend import from_config as trend_config
 
 
 class FrozenNews(Adapter):
-    def __init__(self, rows, recorded):
+    def __init__(self, rows, recorded, news_text="headline"):
         self.rows = rows
         self.recorded = recorded
+        self.news_text = news_text
 
     def _search(self, keyword, start, end):
         return filter_posts(self.rows, keyword, start, end)
@@ -44,7 +45,8 @@ def freeze_report_inputs(adapter, config, keyword, start_date, end_date, *, snap
         return social_report_inputs(rows, recorded, keyword, start, end, previous, snapshot)
     if recorded is not None and any(start + timedelta(days=i) not in recorded for i in range(days)):
         raise QueryError("Some report dates have no stored news. Choose a complete range for the deck.")
-    return build_report_inputs(FrozenNews(rows, recorded), replace(config, today=today.isoformat()),
+    frozen = FrozenNews(rows, recorded, news_text_of(adapter))
+    return build_report_inputs(frozen, replace(config, today=today.isoformat()),
                                keyword, start, end, snapshot=snapshot)
 
 

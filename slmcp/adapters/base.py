@@ -70,11 +70,33 @@ def filter_posts(posts, keyword, start, end):
     return sorted(hits, key=lambda p: p.date)
 
 
+NEWS_TEXT_NOTES = {
+    "headline": "source is news headlines only (no article text, no social media)",
+    "full": "source is full news article text (no social media)",
+}
+
+
+def news_text_note(news_text="headline"):
+    """The data warning that says what the text of a news post holds, as the adapter declares it."""
+    try:
+        return NEWS_TEXT_NOTES[news_text]
+    except (KeyError, TypeError):
+        raise ValueError(f"news_text must be one of {sorted(NEWS_TEXT_NOTES)}") from None
+
+
+
+def news_text_of(adapter):
+    """The news text kind an adapter declares; adapters written before this setting count as headline."""
+    return getattr(adapter, "news_text", "headline")
+
+
 class Adapter(ABC):
     """Base class for data sources. Subclasses implement _search; search() checks the request first
     and sorts the result."""
 
     max_days = MAX_RANGE_DAYS
+    # What the text of a news post holds: "headline" (title only) or "full" (article text).
+    news_text = "headline"
 
     def search(self, keyword, start, end, today=None) -> list[Post]:
         keyword, start, end = check_query(keyword, start, end, today, self.max_days)

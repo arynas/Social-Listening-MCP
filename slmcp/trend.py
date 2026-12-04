@@ -15,7 +15,7 @@ import re
 from collections import Counter
 from datetime import datetime, timedelta
 
-from slmcp.adapters.base import QueryError, parse_day
+from slmcp.adapters.base import QueryError, news_text_note, news_text_of, parse_day
 from slmcp.recap import (
     SENTIMENTS,
     WEEKDAYS_ID,
@@ -96,7 +96,7 @@ def share(counts, key="negative"):
 
 def trend_report(posts, keyword, start, end, today, previous=None, previous_note=None, coverage=None,
                  sentiment_labels=None, kind="news", unit="auto", settings=None, max_tokens=MAX_TOKENS,
-                 *, missing_days=()):
+                 *, missing_days=(), news_text="headline"):
     """The report for posts already filtered by keyword and range. previous: (start, end, posts) of the
     period just before, or None with previous_note saying why. Pure: no I/O, no clock."""
     cfg = {**DEFAULTS, **(settings or {})}
@@ -147,12 +147,13 @@ def trend_report(posts, keyword, start, end, today, previous=None, previous_note
                     values[i] = None
     out["trend"] = {"unit": unit, "labels": labels, **series}
     out["data_warnings"] = warnings(total, previous, previous_note, counts, sentiment_labels, kind,
-                                    ranking, bool(stories))
+                                    ranking, bool(stories), news_text)
     out = {"must_tell_user": must_tell_user(out["data_warnings"]), **out}
     return fit(out, max_tokens) if max_tokens is not None else out
 
 
-def warnings(total, previous, previous_note, counts, sentiment_labels, kind, ranking, stories_shown):
+def warnings(total, previous, previous_note, counts, sentiment_labels, kind, ranking, stories_shown,
+             news_text="headline"):
     out = []
     if not total:
         out.append("no posts found for this keyword and date range")
@@ -174,7 +175,7 @@ def warnings(total, previous, previous_note, counts, sentiment_labels, kind, ran
     if stories_shown and ranking == "distinct sources":
         out.append("top stories group similar headlines automatically; the grouping is approximate")
     if kind == "news":
-        out.append("source is news headlines only (no article text, no social media)")
+        out.append(news_text_note(news_text))
     return out
 
 
@@ -245,7 +246,8 @@ def entity_trend(adapter, keyword, start_date=None, end_date=None, today=None, s
     except QueryError as e:
         return {"error": str(e), "today": today.isoformat(), "today_weekday": WEEKDAYS_ID[today.weekday()]}
     out = trend_report(found, keyword, start, end, today, previous, previous_note, coverage, sentiment_labels,
-                       kind, unit, settings, max_tokens=max_tokens, missing_days=gaps)
+                       kind, unit, settings, max_tokens=max_tokens, missing_days=gaps,
+                       news_text=news_text_of(adapter))
     out = {"must_tell_user": out.pop("must_tell_user"), "data_available": True, **out}
     if word:
         out["period"] = word
