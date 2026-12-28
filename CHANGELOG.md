@@ -41,3 +41,4 @@ Foundation for data-agnostic social-listening tools (F0–F5).
 - The S3 reviewer retries once when the model returns invalid JSON and fails cleanly after a second invalid reply (found with Torcons-Pax in S3-5).
 - Streamlit demo page (`apps/streamlit/`, optional extra `streamlit`): one chat with in-chat tool switches and shortcuts for the data tools, the checked report flow and the read-only final review status. Every tool call is shown with arguments and raw result; numbers come only from the MCP tools. Tool loop tested with a fake model and fake tools.
 - Adapters declare `news_text` (`headline` by default, or `full`). The news data warning follows the declaration instead of always saying "headlines only"; the bundled GDELT snapshots stay `headline` and their output is unchanged.
+- README: main benchmark results (baseline, ablations, tool-description revision), failure cases, limits and disclosure near the top; benchmark section covers v1.1 and v2.
