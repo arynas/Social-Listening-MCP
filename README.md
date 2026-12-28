@@ -1,8 +1,55 @@
 # social-listening-mcp
 
-**Status: early work, not released.**
+**Status: early work (v0.0.1).** The tools and the benchmark work today, but interfaces may still change.
 
 Tools that let an LLM agent answer social-listening questions ("How was the news sentiment about X last week?") on **any** data source. All tools talk to one shared post schema, and small adapters connect each data source to that schema. The tools are served over MCP (Model Context Protocol), so any MCP client can use them.
+
+## Results
+**Principle:** numbers are computed by code, words are written by the model. The server counts posts, adds up sentiment and turns "minggu lalu" (last week) into dates. The model picks the tool and writes the answer.
+
+### 1. Baseline and ablations (226 questions)
+113 Indonesian questions and the same 113 in English, on 43,422 news headlines. Temperature 0, thinking off. These tables come from a **preprint draft (v0.7) that is not published yet**.
+
+| | Qwen3.6-27B (open weights) | Torcons (hosted) |
+|---|---|---|
+| Passed, mean of 3 runs | **97.8%** | 94.7% |
+| Correct "no data" answers | 100% | 92.8% |
+| Warnings passed on to the user | 88.1% | 29.4% |
+
+A system that always refuses passes 32.7%, so read the scores against that floor. The gap between the two models is **not established**: p = 0.094 when each Indonesian-English pair is one unit.
+
+What happens when one server-side aid is removed (one run each, compared with baseline run 1):
+
+| Aid removed | Qwen3.6-27B | Torcons |
+|---|---|---|
+| None (baseline run 1) | 96.9% | 94.2% |
+| Full tool descriptions | 85.8% (-11.1 points) | 65.0% (-29.2) |
+| Relative dates resolved in code | 72.6% (-24.3) | 75.2% (-19.0) |
+| Precomputed sentiment totals | 91.2% (-5.8) | 85.8% (-8.4) |
+
+All six drops are significant (exact sign-flip test on question pairs, Holm-corrected, largest p = 0.027). The script for this pair-level test is not in the repo yet; `slmcp.bench.compare` gives the item-level McNemar test.
+
+### 2. Better tool descriptions (350 questions, 5 tools)
+With Qwen3.6-27B, rewriting the tool descriptions raised passes from 329 to **342 of 350 (97.7%)**: 13 gained, none lost (McNemar p = 0.0002). The descriptions were revised after we saw the errors and were tested again on the **same questions**, so this is not a held-out result. Details: [docs/benchmark.md](docs/benchmark.md).
+
+### 3. What went wrong, and the fix
+| Failure | Fix | Status |
+|---|---|---|
+| Invented links when the model did not call the tool | Links come only from the data, and every URL is checked against the tool output | Fixed on the server side |
+| Wrong dates for "minggu lalu" | Period words are resolved in code | Fixed for the tested questions |
+| Wrong percentages from adding up the trend | The server returns `sentiment_total` | Fixed on the server side |
+| Tool not called at all | Depends on the client and the model | **Open** |
+| Data warning not passed on to the user | Warning placed first in the result | **Partly fixed** |
+
+The full table and checklist are in [docs/failure-vv.md](docs/failure-vv.md).
+
+### Limits
+- The questions come from templates, not from real users, and cover news headlines only.
+- The gold answers use the same functions as the tools. The benchmark tests whether the agent reports the tool correctly; it can't show that the tool itself counts correctly. Unit tests and a hand check of 30 items by one person reduce this risk.
+- Sentiment labels are rough model output (63 of 100 match a human reader).
+- Two models for the 226-question results, one for the 350-question result, and one client. Raw run files are private.
+
+**Disclosure:** the author works at PT Atmatech Global Informatika, a partner in the Torcons joint research.
 
 ## Quickstart (from zero)
 Needs Python 3.11+ and git. The GitHub CLI (`gh`) is optional.
@@ -63,7 +110,7 @@ For daily checks, weekly reports, and offline replay, see [Scheduled checks and 
 - `slmcp/`: the package
 - `slmcp/adapters/`: one adapter per data source (CSV/JSON and RSS news are planned first)
 - `slmcp/bench/`: benchmark builder, no-model check, model runner and scorer
-- `benchmark/`: the benchmark question set (`questions-v1.1.jsonl`; v1 kept for history) and smoke runs
+- `benchmark/`: the benchmark question sets (`questions-v1.1.jsonl` and `questions-v2.jsonl`; v1 kept for history) and smoke runs
 - `tests/`: tests (pytest)
 - `docs/`: documentation
 - `examples/`: small sample data (synthetic)
@@ -86,7 +133,11 @@ slmcp-server --config config.snapshot.example.yaml
 ```
 
 ## Benchmark
-226 questions (113 in Indonesian, the same in English) on the snapshot, with gold answers computed by code, a no-model check, a runner for any OpenAI-compatible model and an automatic scorer. See `docs/benchmark.md`. Known failure modes, their fixes and the V&V checklist are in `docs/failure-vv.md`; each fixed failure has a regression test (`docs/regressions.md`).
+Two question sets, each half Indonesian and half English, with gold answers computed by code:
+- **v1.1:** 226 questions for `news_recap` and `social_recap`, on snapshot `data-2026-10-v1`.
+- **v2:** 350 questions for all five tools (the v1.1 questions plus 124 new ones), on snapshot `data-2026-10-v2`.
+
+There is also a no-model check, a runner for any OpenAI-compatible model and an automatic scorer. The main numbers are under [Results](#results). See `docs/benchmark.md`. Known failure modes, their fixes and the V&V checklist are in `docs/failure-vv.md`; each fixed failure has a regression test (`docs/regressions.md`).
 
 ## Data snapshot
 A ready-made snapshot of 43,422 Indonesian news headlines (1–14 Oct 2026) with sentiment labels is published as a GitHub Release: [data-2026-10-v1](https://github.com/arynas/Social-Listening-MCP/releases/tag/data-2026-10-v1). See `docs/datasheet.md` for how it was made and its limits (headlines only; the sentiment labels are rough model output).
