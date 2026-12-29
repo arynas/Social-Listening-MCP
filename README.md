@@ -109,6 +109,7 @@ For daily checks, weekly reports, and offline replay, see [Scheduled checks and 
 ## Layout
 - `slmcp/`: the package
 - `slmcp/adapters/`: one adapter per data source (CSV/JSON and RSS news are planned first)
+- `slmcp/collector.py`, `slmcp/coverage.py`: optional open news collector (RSS and GDELT metadata) and its completeness count. See [Open news](docs/open-news.md)
 - `slmcp/bench/`: benchmark builder, no-model check, model runner and scorer
 - `benchmark/`: the benchmark question sets (`questions-v1.1.jsonl` and `questions-v2.jsonl`; v1 kept for history) and smoke runs
 - `tests/`: tests (pytest)
