@@ -19,6 +19,11 @@ data/
 *.gz
 *.sqlite
 *.db
+*.db-wal
+*.db-shm
+# your own outlets list and counts (see docs/open-news.md)
+/outlets.csv
+/coverage.csv
 
 # OS
 .DS_Store

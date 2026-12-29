@@ -1,0 +1,4 @@
+outlet,domain,feed_url,active,feed_use,terms_url,checked_on
+Example Daily,daily.example.com,https://daily.example.com/rss.xml,yes,allowed,https://daily.example.com/terms,2026-12-01
+Example Weekly,weekly.example.org,https://weekly.example.org/feed,no,unclear,https://weekly.example.org/terms,2026-12-01
+Example Wire,wire.example.net,,no,forbidden,https://wire.example.net/terms,2026-12-01
